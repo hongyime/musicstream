@@ -1,0 +1,30 @@
+name: Playwright E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Base URL for E2E
+        required: false
+        default: http://localhost:9079
+        type: string
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run E2E
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: ${{ inputs.base_url }}
+        run: npx playwright test

@@ -93,6 +93,11 @@ jobs:
         working-directory: frontend
         run: ${{ steps.detect.outputs.pm == 'npm' && 'npm run lint' || format('{0} run lint', steps.detect.outputs.pm) }}
 
+      - name: Test
+        if: steps.detect.outputs.has_build == 'true'
+        working-directory: frontend
+        run: ${{ steps.detect.outputs.pm == 'npm' && 'npm test --if-present' || format('{0} run test', steps.detect.outputs.pm) }}
+
       - name: Run build
         if: steps.detect.outputs.has_build == 'true'
         working-directory: frontend

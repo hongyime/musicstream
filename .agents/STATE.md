@@ -1,4 +1,13 @@
 # STATE
+## Checklist completed (2026-11-30)
+- [x] Critical: `.github/workflows/docker-publish.yml` `aquasecurity/trivy-action` 0.28.0 -> 0.35.0 (advisory patched version).
+- [x] Frontend `npm audit fix` -> 0 vulnerabilities (vite 8.4.0 etc.); Python `yt-dlp[default]` pin 2026.7.4 -> 2026.11.23 (matches live image). `npm run lint`, `npm run build`, `npm audit` clean.
+- [x] Spotify weekly playlists root cause: `SpotifyScraper.incremental_sync()` now discovers and creates Source rows for playlists not yet in DB (previously only visited known sources, so troi's new Daily/Weekly Jams/Exploration never entered the library). `DiscoverWeekly` now also finds latest daily/weekly troi playlists from Spotify (date parsed from title, latest per kind), queues missing tracks via scraper, exports m3u; ListenBrainz path kept as fallback. Stub-based tests for new-source discovery, naming variants, latest-per-kind, empty feed, and process/export.
+- [x] SAWarning: diagnostic lifespan test isolates `tasks.reconcile_download_intents` with a Mock; added async regression test asserting no "already in a transaction" SAWarning. Suite warning gone.
+- [x] Websocket coverage restored: `tests/test_websocket_smoke.py` drives the ASGI websocket scope directly (no Starlette 0.27 / httpx 0.28 TestClient incompatibility).
+- [x] Tooling policy: `pyproject.toml` mutmut paths limited to existing files; placeholder `uv.lock` removed; `requirements.txt` remains dependency source of truth; `mutants/` + playwright artifacts gitignored (scratch, not committed).
+- [x] Verification: `pytest -q` 448 passed / 7 skipped / 3 snapshots, `ruff check src tests` clean, frontend lint+build+audit clean; secret scan clean. Commit/push/redeploy/health re-verify recorded below.
+
 ## Concurrent agent changeset committed (2026-11-30)
 - User confirmed the large uncommitted changeset was theirs (another agent) and authorized commit/push. Verified before staging: no secrets (only test placeholders), tree stable for 60s, `ruff check src tests` clean, `pytest -q` twice = 442 passed/6 skipped, frontend `npm run lint` + `npm run build` clean.
 - Fixed two problems the new tests exposed: (1) `tests/test_websocket_smoke.py` (Starlette 0.27 TestClient incompatible with httpx 0.28) was removed by the other agent; (2) `tests/test_openapi_snapshot.py` was flaky because `@app.api_route("/auth/spotify/login", methods=["GET","POST"])` produced a duplicate, nondeterministic operationId (`_get` vs `_post` per process). Fixed at root: split into explicit GET + POST routes with `operation_id="spotify_login_get"/"spotify_login_post"` (POST delegates to the same handler), regenerated the snapshot; two consecutive full runs green. No auth behaviour change.

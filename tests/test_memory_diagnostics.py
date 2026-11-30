@@ -3,6 +3,7 @@ import json
 import os
 import signal
 import tracemalloc
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from pathlib import Path
@@ -11,6 +12,7 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import SAWarning
 
 
 @pytest.fixture()
@@ -143,6 +145,7 @@ async def test_rss_signal_registered_without_heap_tracing(
     monkeypatch.setattr("src.db.run_migrations", Mock())
     monkeypatch.setattr("src.ingestion.downloader.request_shutdown", Mock())
     monkeypatch.setattr(diagnostic_daemon.tasks, "reset_orphaned_downloads", Mock())
+    monkeypatch.setattr(diagnostic_daemon.tasks, "reconcile_download_intents", Mock(return_value=0))
     monkeypatch.setattr(diagnostic_daemon, "scheduler", Mock())
     dumped = Event()
     monkeypatch.setattr(diagnostic_daemon, "_tracemalloc_dump", dumped.set)
@@ -155,3 +158,25 @@ async def test_rss_signal_registered_without_heap_tracing(
         callback = register.call_args.args[1]
         callback()
         assert await asyncio.to_thread(dumped.wait, 2), "Signal must dispatch RSS dump"
+
+
+@pytest.mark.asyncio
+async def test_lifespan_does_not_leave_join_transaction_warning(
+    diagnostic_daemon: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TRACEMALLOC_ENABLED", "0")
+    monkeypatch.setenv("SKIP_BACKGROUND_STARTUP", "true")
+    monkeypatch.setattr("src.db.wait_for_db", Mock())
+    monkeypatch.setattr("src.db.init_db", Mock())
+    monkeypatch.setattr("src.db.run_migrations", Mock())
+    monkeypatch.setattr("src.ingestion.downloader.request_shutdown", Mock())
+    monkeypatch.setattr(diagnostic_daemon.tasks, "reset_orphaned_downloads", Mock())
+    monkeypatch.setattr(diagnostic_daemon.tasks, "reconcile_download_intents", Mock(return_value=0))
+    monkeypatch.setattr(diagnostic_daemon, "scheduler", Mock())
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SAWarning)
+        async with diagnostic_daemon.lifespan(diagnostic_daemon.app):
+            pass
+
+    assert not [w for w in caught if "already in a transaction" in str(w.message)]

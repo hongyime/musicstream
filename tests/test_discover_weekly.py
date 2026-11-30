@@ -207,6 +207,111 @@ def test_blocked_tracks_never_resolve(session, seeded):
     assert resolved is None or resolved.blocked is False
 
 
+class _StubSpotify:
+    """Minimal SpotifyScraper surface used by weekly discovery."""
+
+    def __init__(self, playlists, tracks=None):
+        self.playlists = playlists
+        self.tracks = tracks or []
+
+    def get_all_playlists(self):
+        return self.playlists
+
+    def get_playlist_tracks(self, playlist_id, offset=0):
+        return self.tracks
+
+    def _extract_track_data(self, item):
+        track = item.get("track") or {}
+        if not track.get("id"):
+            return None
+        return {
+            "spotify_uri": track["uri"],
+            "spotify_id": track["id"],
+            "title": track.get("name", ""),
+            "artist": (track.get("artists") or [{}])[0].get("name", ""),
+            "duration_ms": track.get("duration_ms"),
+        }
+
+    def _get_or_create_source(self, session, spotify_id, name, source_type):
+        from src.models import Source
+
+        source = session.query(Source).filter_by(spotify_id=spotify_id).first()
+        if source is None:
+            source = Source(
+                spotify_id=spotify_id, name=name,
+                source_type=source_type, track_count=0,
+            )
+            session.add(source)
+            session.flush()
+        return source
+
+    def _upsert_tracks(self, session, raw_items, source):
+        from src.models import Track
+
+        added = 0
+        for item in raw_items:
+            data = self._extract_track_data(item)
+            if not data:
+                continue
+            if session.query(Track).filter_by(spotify_uri=data["spotify_uri"]).first():
+                continue
+            session.add(Track(
+                spotify_uri=data["spotify_uri"],
+                title=data["title"], artist=data["artist"],
+                duration_ms=data["duration_ms"], status="pending",
+                cover_art_source="none",
+            ))
+            added += 1
+        session.flush()
+        return added
+
+    def _update_source(self, session, source, snapshot_id, track_count):
+        source.track_count = track_count
+        session.flush()
+
+
+def test_find_spotify_playlists_latest_per_kind():
+    playlists = [
+        {"id": "old-exp", "name": "Weekly Exploration for bryanseah234, week of 2026-10-12 Mon"},
+        {"id": "new-exp", "name": "Weekly Exploration for bryanseah234, week of 2026-11-09 Mon"},
+        {"id": "jams", "name": "Weekly Jams for bryanseah234, week of 2026-09-14 Mon"},
+        {"id": "daily", "name": "Daily Jams for bryanseah234, 2026-11-30 Mon"},
+        {"id": "other", "name": "Unrelated mixtape"},
+    ]
+    found = DiscoverWeekly(spotify_scraper=_StubSpotify(playlists)).find_spotify_playlists()
+
+    assert [p["kind"] for p in found] == ["daily_jams", "weekly_exploration", "weekly_jams"]
+    assert found[0]["spotify_id"] == "daily"
+    assert found[1]["spotify_id"] == "new-exp"
+
+
+def test_find_spotify_playlists_empty_feed():
+    assert DiscoverWeekly(spotify_scraper=_StubSpotify([])).find_spotify_playlists() == []
+
+
+def test_process_spotify_playlist_queues_and_exports(session, seeded, tmp_path, monkeypatch):
+    from src.models import Source, Track
+
+    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
+    tracks = [
+        {"track": {"id": "dw1", "uri": "spotify:track:dw1", "name": "Known MBID Hit",
+                   "artists": [{"name": "Alpha"}], "duration_ms": 201000}},
+        {"track": {"id": "dw2", "uri": "spotify:track:dw2", "name": "Brand New Discovery",
+                   "artists": [{"name": "Bravo"}], "duration_ms": 180000}},
+    ]
+    engine = DiscoverWeekly(spotify_scraper=_StubSpotify([], tracks))
+    summary = engine.process_spotify_playlist(
+        session,
+        {"kind": "weekly_exploration", "title": "Weekly Exploration test", "spotify_id": "pl-1"},
+    )
+
+    assert summary["entries"] == 2
+    assert summary["queued_missing"] >= 1
+    assert summary["m3u_path"] and open(summary["m3u_path"]).read().startswith("#EXTM3U")
+    assert session.query(Source).filter_by(spotify_id="pl-1").first() is not None
+    assert session.query(Track).filter_by(spotify_uri="spotify:track:dw2").first() is not None
+
+
 
 
 

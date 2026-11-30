@@ -293,6 +293,34 @@ class SpotifyScraper:
         ]
         session.commit()
 
+        # Discover playlists added since the last full backfill. Troi creates a
+        # new playlist each cycle, and incremental_sync otherwise only visits
+        # sources already in the DB, so those tracks were never ingested.
+        try:
+            current_playlists = self.get_all_playlists()
+        except Exception as exc:
+            logger.warning("Could not list Spotify playlists for source discovery: %s", exc)
+        else:
+            known_ids = {s["spotify_id"] for s in playlist_sources}
+            for pl in current_playlists:
+                pl_id = pl.get("id")
+                if not pl_id or pl_id in known_ids:
+                    continue
+                source = self._get_or_create_source(
+                    session,
+                    spotify_id=pl_id,
+                    name=pl.get("name") or pl_id,
+                    source_type=SourceType.PLAYLIST.value,
+                )
+                playlist_sources.append({
+                    "id": source.id,
+                    "spotify_id": pl_id,
+                    "name": source.name,
+                    "snapshot_id": None,
+                })
+                known_ids.add(pl_id)
+            session.commit()
+
         for source_info in playlist_sources:
             pl_id = source_info["spotify_id"]
             source_name = source_info["name"]
