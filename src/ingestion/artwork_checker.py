@@ -206,7 +206,7 @@ def generate_folder_jpgs(mode: str = "missing", limit: int = 10, dry_run: bool =
             # Find all downloaded tracks
             tracks = session.query(Track).filter(
                 Track.status == TrackStatus.DOWNLOADED.value,
-                Track.file_path != None
+                Track.file_path.isnot(None)
             ).all()
             
             # Map directory -> sample file path
