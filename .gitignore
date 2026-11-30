@@ -64,6 +64,11 @@ docker-compose.override.yaml
 
 
 
+
+mutants/
+frontend/test-results/
+frontend/playwright-report/
+
 # AI / editor dot directories (managed via sourcerepo)
 .*
 !.github/
@@ -99,7 +104,3 @@ skills/
 skills-lock.json
 docs/
 # End AI / editor dot directories (managed via sourcerepo)
-
-mutants/
-frontend/test-results/
-frontend/playwright-report/
