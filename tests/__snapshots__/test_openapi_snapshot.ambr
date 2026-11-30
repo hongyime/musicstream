@@ -1,0 +1,1505 @@
+# serializer version: 1
+# name: test_openapi_schema_snapshot
+  dict({
+    'components': dict({
+      'schemas': dict({
+        'ApiResponse_TrackStats_': dict({
+          'properties': dict({
+            'data': dict({
+              'anyOf': list([
+                dict({
+                  '$ref': '#/components/schemas/TrackStats',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+            }),
+            'error': dict({
+              'anyOf': list([
+                dict({
+                  'type': 'string',
+                }),
+                dict({
+                  'type': 'null',
+                }),
+              ]),
+              'title': 'Error',
+            }),
+            'meta': dict({
+              'additionalProperties': True,
+              'default': dict({
+              }),
+              'title': 'Meta',
+              'type': 'object',
+            }),
+          }),
+          'title': 'ApiResponse[TrackStats]',
+          'type': 'object',
+        }),
+        'HTTPValidationError': dict({
+          'properties': dict({
+            'detail': dict({
+              'items': dict({
+                '$ref': '#/components/schemas/ValidationError',
+              }),
+              'title': 'Detail',
+              'type': 'array',
+            }),
+          }),
+          'title': 'HTTPValidationError',
+          'type': 'object',
+        }),
+        'TrackStats': dict({
+          'properties': dict({
+            'active': dict({
+              'title': 'Active',
+              'type': 'integer',
+            }),
+            'downloaded': dict({
+              'title': 'Downloaded',
+              'type': 'integer',
+            }),
+            'failed': dict({
+              'title': 'Failed',
+              'type': 'integer',
+            }),
+            'pending': dict({
+              'title': 'Pending',
+              'type': 'integer',
+            }),
+            'progress_pct': dict({
+              'title': 'Progress Pct',
+              'type': 'number',
+            }),
+            'total_tracks': dict({
+              'title': 'Total Tracks',
+              'type': 'integer',
+            }),
+          }),
+          'required': list([
+            'total_tracks',
+            'downloaded',
+            'pending',
+            'failed',
+            'active',
+            'progress_pct',
+          ]),
+          'title': 'TrackStats',
+          'type': 'object',
+        }),
+        'ValidationError': dict({
+          'properties': dict({
+            'loc': dict({
+              'items': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'integer',
+                  }),
+                ]),
+              }),
+              'title': 'Location',
+              'type': 'array',
+            }),
+            'msg': dict({
+              'title': 'Message',
+              'type': 'string',
+            }),
+            'type': dict({
+              'title': 'Error Type',
+              'type': 'string',
+            }),
+          }),
+          'required': list([
+            'loc',
+            'msg',
+            'type',
+          ]),
+          'title': 'ValidationError',
+          'type': 'object',
+        }),
+      }),
+    }),
+    'info': dict({
+      'title': 'Musicstream API',
+    }),
+    'openapi': '3.1.0',
+    'paths': dict({
+      '/admin/cleanup-invalid-tracks': dict({
+        'post': dict({
+          'operationId': 'cleanup_invalid_tracks_admin_cleanup_invalid_tracks_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'dry_run',
+              'required': False,
+              'schema': dict({
+                'default': True,
+                'title': 'Dry Run',
+                'type': 'boolean',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Cleanup Invalid Tracks',
+        }),
+      }),
+      '/admin/cleanup-orphans': dict({
+        'post': dict({
+          'operationId': 'cleanup_orphans_admin_cleanup_orphans_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'dry_run',
+              'required': False,
+              'schema': dict({
+                'default': True,
+                'title': 'Dry Run',
+                'type': 'boolean',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Cleanup Orphans',
+        }),
+      }),
+      '/admin/validate-invalid-tracks': dict({
+        'post': dict({
+          'operationId': 'validate_invalid_tracks_admin_validate_invalid_tracks_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Validate Invalid Tracks',
+        }),
+      }),
+      '/api/artwork-refresh': dict({
+        'post': dict({
+          'operationId': 'artwork_refresh_api_artwork_refresh_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'mode',
+              'required': False,
+              'schema': dict({
+                'default': 'missing',
+                'title': 'Mode',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'limit',
+              'required': False,
+              'schema': dict({
+                'default': 10,
+                'title': 'Limit',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'dry_run',
+              'required': False,
+              'schema': dict({
+                'default': 0,
+                'title': 'Dry Run',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Artwork Refresh',
+        }),
+      }),
+      '/api/artwork-report': dict({
+        'get': dict({
+          'operationId': 'artwork_report_api_artwork_report_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Artwork Report',
+        }),
+      }),
+      '/api/musicstream/auth/status': dict({
+        'get': dict({
+          'operationId': 'get_auth_status_api_musicstream_auth_status_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Get Auth Status',
+        }),
+      }),
+      '/api/musicstream/backup': dict({
+        'post': dict({
+          'operationId': 'trigger_backup_api_musicstream_backup_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Backup',
+        }),
+      }),
+      '/api/musicstream/burn-rate': dict({
+        'get': dict({
+          'description': '''
+            P2-7: download throughput + ETA. Surfaces downloads/hr (from successful
+            attempts) and projected completion for the pending backlog so the operator
+            can see whether the queue is converging and judge whether throughput is the
+            binding constraint (informs the deferred multi-worker question).
+          ''',
+          'operationId': 'get_burn_rate_api_musicstream_burn_rate_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Get Burn Rate',
+        }),
+      }),
+      '/api/musicstream/discover-weekly': dict({
+        'post': dict({
+          'description': '§W3 T21–T23: fetch LB weekly playlists, resolve, queue missing, export m3u.',
+          'operationId': 'discover_weekly_endpoint_api_musicstream_discover_weekly_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Discover Weekly Endpoint',
+        }),
+      }),
+      '/api/musicstream/followed-artists-sync': dict({
+        'post': dict({
+          'operationId': 'trigger_followed_artists_api_musicstream_followed_artists_sync_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Followed Artists',
+        }),
+      }),
+      '/api/musicstream/full-backfill': dict({
+        'post': dict({
+          'description': '''
+            Run the one-time catch-up: saved albums + followed artists' discographies.
+            Heavy. Returns immediately; check /api/musicstream/stats for progress.
+          ''',
+          'operationId': 'trigger_full_backfill_api_musicstream_full_backfill_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Full Backfill',
+        }),
+      }),
+      '/api/musicstream/health/timeline': dict({
+        'get': dict({
+          'operationId': 'health_timeline_api_musicstream_health_timeline_get',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'limit',
+              'required': False,
+              'schema': dict({
+                'default': 50,
+                'title': 'Limit',
+                'type': 'integer',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Health Timeline',
+        }),
+      }),
+      '/api/musicstream/integrity': dict({
+        'post': dict({
+          'operationId': 'trigger_integrity_api_musicstream_integrity_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Integrity',
+        }),
+      }),
+      '/api/musicstream/jobs': dict({
+        'get': dict({
+          'operationId': 'list_musicstream_jobs_api_musicstream_jobs_get',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'limit',
+              'required': False,
+              'schema': dict({
+                'default': 20,
+                'title': 'Limit',
+                'type': 'integer',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'List Musicstream Jobs',
+        }),
+      }),
+      '/api/musicstream/jobs/{job_id}': dict({
+        'get': dict({
+          'operationId': 'get_musicstream_job_api_musicstream_jobs__job_id__get',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'job_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Job Id',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Get Musicstream Job',
+        }),
+      }),
+      '/api/musicstream/library': dict({
+        'get': dict({
+          'description': '§W3 T24: read-only library search for the dashboard Library tab.',
+          'operationId': 'library_api_musicstream_library_get',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'q',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Q',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'artist',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Artist',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'album',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Album',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'format',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Format',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'status',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Status',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'page',
+              'required': False,
+              'schema': dict({
+                'default': 1,
+                'title': 'Page',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'page_size',
+              'required': False,
+              'schema': dict({
+                'default': 50,
+                'title': 'Page Size',
+                'type': 'integer',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Library',
+        }),
+      }),
+      '/api/musicstream/liked-artists-expand': dict({
+        'post': dict({
+          'description': 'LIKED_ARTISTS_EXPAND_V1: manual trigger. ?batch=N to override default 50.',
+          'operationId': 'trigger_liked_artists_expand_api_musicstream_liked_artists_expand_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'batch',
+              'required': False,
+              'schema': dict({
+                'default': 50,
+                'title': 'Batch',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Liked Artists Expand',
+        }),
+      }),
+      '/api/musicstream/metrics': dict({
+        'get': dict({
+          'operationId': 'get_metrics_api_musicstream_metrics_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Get Metrics',
+        }),
+      }),
+      '/api/musicstream/saved-albums-sync': dict({
+        'post': dict({
+          'operationId': 'trigger_saved_albums_api_musicstream_saved_albums_sync_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Saved Albums',
+        }),
+      }),
+      '/api/musicstream/stats': dict({
+        'get': dict({
+          'operationId': 'get_stats_api_musicstream_stats_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/ApiResponse_TrackStats_',
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Get Stats',
+        }),
+      }),
+      '/api/musicstream/sync': dict({
+        'post': dict({
+          'operationId': 'trigger_sync_api_musicstream_sync_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Trigger Sync',
+        }),
+      }),
+      '/api/musicstream/tracks': dict({
+        'get': dict({
+          'operationId': 'get_tracks_api_musicstream_tracks_get',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'status',
+              'required': False,
+              'schema': dict({
+                'default': 'pending',
+                'title': 'Status',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'limit',
+              'required': False,
+              'schema': dict({
+                'default': 100,
+                'title': 'Limit',
+                'type': 'integer',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Get Tracks',
+        }),
+      }),
+      '/api/musicstream/tracks/requeue-stale': dict({
+        'post': dict({
+          'operationId': 'requeue_stale_tracks_api_musicstream_tracks_requeue_stale_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'stale_after_minutes',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'integer',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Stale After Minutes',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Requeue Stale Tracks',
+        }),
+      }),
+      '/api/musicstream/tracks/reset-failed': dict({
+        'post': dict({
+          'operationId': 'reset_failed_api_musicstream_tracks_reset_failed_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Reset Failed',
+        }),
+      }),
+      '/api/musicstream/tracks/{track_id}/block': dict({
+        'post': dict({
+          'description': '§W3 T13: quarantine a track (inert everywhere until unblocked).',
+          'operationId': 'block_track_endpoint_api_musicstream_tracks__track_id__block_post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'track_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Track Id',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Block Track Endpoint',
+        }),
+      }),
+      '/api/musicstream/tracks/{track_id}/unblock': dict({
+        'post': dict({
+          'description': '§W3 T13: release a quarantined track back to PENDING.',
+          'operationId': 'unblock_track_endpoint_api_musicstream_tracks__track_id__unblock_post',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'track_id',
+              'required': True,
+              'schema': dict({
+                'title': 'Track Id',
+                'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Unblock Track Endpoint',
+        }),
+      }),
+      '/api/musicstream/upgrade-pass': dict({
+        'post': dict({
+          'description': '§W3 T20: requeue sub-cutoff MP3s so the next download pass upgrades them.',
+          'operationId': 'upgrade_pass_endpoint_api_musicstream_upgrade_pass_post',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Upgrade Pass Endpoint',
+        }),
+      }),
+      '/auth/spotify/callback': dict({
+        'get': dict({
+          'operationId': 'spotify_callback_auth_spotify_callback_get',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'code',
+              'required': False,
+              'schema': dict({
+                'title': 'Code',
+                'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'query',
+              'name': 'error',
+              'required': False,
+              'schema': dict({
+                'title': 'Error',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Spotify Callback',
+        }),
+      }),
+      '/auth/spotify/login': dict({
+        'get': dict({
+          'operationId': 'spotify_login_get',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Spotify Login',
+        }),
+        'post': dict({
+          'operationId': 'spotify_login_post',
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+          }),
+          'summary': 'Spotify Login Post',
+        }),
+      }),
+      '/{full_path}': dict({
+        'get': dict({
+          'operationId': 'serve_spa__full_path__get',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'full_path',
+              'required': True,
+              'schema': dict({
+                'title': 'Full Path',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Serve Spa',
+        }),
+      }),
+    }),
+  })
+# ---

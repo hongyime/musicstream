@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from src.core import config
 from src.core.tasks import upgrade_pass
 from tests.conftest import _make_track

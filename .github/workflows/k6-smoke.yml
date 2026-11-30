@@ -1,0 +1,25 @@
+name: k6 smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      daemon_url:
+        description: Daemon base URL
+        required: true
+        type: string
+      daemon_api_token:
+        description: DAEMON_API_TOKEN
+        required: false
+        type: string
+
+jobs:
+  k6-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: grafana/setup-k6-action@v1
+      - name: Run k6 smoke
+        env:
+          DAEMON_URL: ${{ inputs.daemon_url }}
+          DAEMON_API_TOKEN: ${{ inputs.daemon_api_token }}
+        run: k6 run tests/perf/k6-smoke.js

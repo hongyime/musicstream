@@ -1,0 +1,38 @@
+name: Migration smoke
+
+on:
+  pull_request:
+    paths:
+      - "alembic/**"
+      - "alembic.ini"
+      - "src/models.py"
+      - "src/db.py"
+      - "scripts/**"
+      - ".github/workflows/migration-smoke.yml"
+  workflow_dispatch:
+
+jobs:
+  migration-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: musicstream
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Alembic upgrade head on clean DB
+        env:
+          DATABASE_URL: postgresql://postgres:smoke@localhost:5432/musicstream
+          POSTGRES_PASSWORD: smoke
+          SKIP_BACKGROUND_STARTUP: "1"
+        run: uv run --with-requirements requirements.txt alembic upgrade head

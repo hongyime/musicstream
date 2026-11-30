@@ -56,3 +56,4 @@ pytest-cov==7.1.0
 # conflicts with our pytest==9.1.0 pin (build ResolutionImpossible).
 # pytest-asyncio 1.4.0 requires pytest<10,>=8.4 — compatible.
 pytest-asyncio==1.4.0
+syrupy==7.0.3

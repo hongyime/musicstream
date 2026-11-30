@@ -1,0 +1,60 @@
+name: Dependency Audit
+
+# Blocking vulnerability scan on top of Dependabot + dependency-review.
+# pip-audit checks Python pins against the advisory DB; npm audit checks the
+# lockfile. Both fail on moderate+ findings.
+
+on:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "requirements.txt"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - ".github/workflows/dependency-audit.yml"
+  push:
+    branches: [main, master]
+    paths:
+      - "requirements.txt"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+  schedule:
+    - cron: "41 10 * * 1" # Weekly Monday; staggered with other security jobs.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    name: pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run pip-audit
+        run: |
+          python -m pip install --upgrade pip pip-audit
+          pip-audit -r requirements.txt --strict
+
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
+
+      - name: npm audit
+        working-directory: frontend
+        run: npm audit --audit-level=moderate

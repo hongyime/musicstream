@@ -1,0 +1,48 @@
+# serializer version: 1
+# name: test_build_mp3_opts_snapshot
+  dict({
+    'extractor_args': dict({
+      'youtube': dict({
+        'player_client': list([
+          'web',
+          'mweb',
+        ]),
+      }),
+    }),
+    'format': 'bestaudio/best',
+    'fragment_retries': 3,
+    'impersonate': ImpersonateTarget(
+      client='chrome',
+      os=None,
+      os_version=None,
+      version=None,
+    ),
+    'no_warnings': True,
+    'noplaylist': True,
+    'outtmpl': '/tmp/test.%(ext)s',
+    'postprocessors': list([
+      dict({
+        'key': 'FFmpegExtractAudio',
+        'preferredcodec': 'mp3',
+        'preferredquality': '320',
+      }),
+    ]),
+    'quiet': True,
+    'remote_components': list([
+      'ejs:github',
+    ]),
+    'retries': 3,
+    'skip_unavailable_fragments': True,
+    'sleep_interval_requests': 1,
+  })
+# ---
+# name: test_m3u_export_snapshot
+  '''
+  #EXTM3U
+  #EXTINF:210,Artist - Title
+  Y:/music/Artist/Album (2020)/01 - Title.mp3
+  #EXTINF:-1,Artist - Other
+  Y:/music/Artist/Album (2020)/02 - Other.mp3
+  
+  '''
+# ---

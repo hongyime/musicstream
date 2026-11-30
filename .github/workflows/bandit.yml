@@ -61,14 +61,15 @@ jobs:
         if: steps.detect.outputs.has_python == 'true'
         run: pip install --disable-pip-version-check bandit[sarif]==1.7.10
 
-      - name: Run bandit (SARIF)
+      - name: Run bandit (SARIF, blocking on medium+)
         if: steps.detect.outputs.has_python == 'true'
         run: |
+          # Blocking: medium+ severity + medium+ confidence. Low findings still
+          # uploaded to Code Scanning for review. Baseline verified clean.
           bandit -r . \
             -x './.venv,./venv,./__pycache__,./node_modules,./.git,./tests,./test' \
             -f sarif -o bandit.sarif \
-            --severity-level low --confidence-level low \
-            || true
+            --severity-level medium --confidence-level medium
 
       - name: Upload SARIF to Code Scanning
         if: always() && steps.detect.outputs.has_python == 'true'

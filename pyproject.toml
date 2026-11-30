@@ -1,0 +1,4 @@
+[tool.mutmut]
+paths_to_mutate = "src/core/policy_engine.py,src/ingestion/organiser.py,src/discovery/m3u_export.py"
+tests_dir = "tests/"
+runner = "python -m pytest -q tests/test_policy_engine.py tests/test_m3u_export.py tests/test_organiser.py tests/test_m3u_generator.py"

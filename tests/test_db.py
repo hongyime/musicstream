@@ -142,7 +142,6 @@ class TestWaitForDb:
 
     def test_retries_on_failure_then_succeeds(self):
         import src.db as db_module
-        from src.exceptions import DatabaseError
 
         mock_engine = MagicMock()
         call_count = [0]

@@ -25,6 +25,10 @@ jobs:
       - name: Verify manifest retention rules
         run: node --test .github/scripts/ghcr-retention.test.cjs
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Hadolint (Dockerfile lint)
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ matrix.file }}
       - name: Image name
         id: image
         env:
@@ -66,12 +70,72 @@ jobs:
           ref="$IMAGE:sha-${GITHUB_SHA::7}"
           docker pull "$ref"
           docker run --rm --entrypoint python "$ref" -c 'import importlib.metadata as m; names={d.metadata.get("Name", "").lower().replace("_", "-") for d in m.distributions()}; banned={"pytest", "pytest-cov", "pytest-asyncio", "hypothesis", "mypy", "ruff", "ast-serialize"}; found=sorted(names & banned); assert not found, found; print("Production development-tool exclusion passed")'
+      - name: Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.image.outputs.name }}:sha-${GITHUB_SHA::7}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
       - name: Record published image size
         env:
           IMAGE: ${{ steps.image.outputs.name }}
         run: |
           docker buildx imagetools inspect "$IMAGE:sha-${GITHUB_SHA::7}" --raw |
             python -c 'import json,sys; m=json.load(sys.stdin); print("Compressed layer bytes:", sum(x["size"] for x in m.get("layers", [])))'
+
+  smoke:
+    name: post-build smoke
+    needs: publish
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: musicstream
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Run image
+        run: |
+          ref="ghcr.io/${GITHUB_REPOSITORY,,}/daemon:sha-${GITHUB_SHA::7}"
+          docker pull "$ref"
+          docker run -d --name smoke \
+            --network host \
+            -e DATABASE_URL="postgresql://postgres:smoke@localhost:5432/musicstream" \
+            -e POSTGRES_PASSWORD=smoke \
+            -e DAEMON_API_TOKEN=smoke-token \
+            -e SKIP_BACKGROUND_STARTUP=1 \
+            -e MEDIA_DIR=/tmp/media \
+            "$ref"
+      - name: Wait for daemon
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:9079/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs smoke; exit 1
+      - name: Smoke checks
+        run: |
+          set -euo pipefail
+          curl -fsS http://localhost:9079/health
+          curl -fsS http://localhost:9079/openapi.json >/dev/null
+          curl -fsS http://localhost:9079/ >/dev/null
+          curl -fsS -H "Authorization: Bearer smoke-token" http://localhost:9079/api/musicstream/stats >/dev/null
+          curl -fsS http://localhost:9079/health/deep || true
+          node -e "const ws=new WebSocket('ws://localhost:9079/ws/health');ws.onopen=()=>{console.log('ws ok');ws.close();process.exit(0)};ws.onerror=()=>process.exit(1);setTimeout(()=>process.exit(1),8000)"
+      - name: Stop
+        if: always()
+        run: docker rm -f smoke || true
 
   cleanup:
     needs: publish

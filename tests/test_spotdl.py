@@ -3,7 +3,7 @@ import sys
 
 try:
     from spotdl import Spotdl
-    print("✓ Spotdl import succeeded")
+    print(f"✓ Spotdl import succeeded: {Spotdl}")
     
     # Check environment variables
     client_id = os.environ.get("SPOTIFY_CLIENT_ID", "")

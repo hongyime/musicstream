@@ -1,0 +1,39 @@
+name: OpenAPI diff
+
+on:
+  pull_request:
+    paths:
+      - "src/daemon.py"
+      - "src/api/**"
+      - "src/models.py"
+      - "tests/test_openapi_snapshot.py"
+      - ".github/workflows/openapi-diff.yml"
+
+jobs:
+  openapi-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      - name: Generate OpenAPI schema
+        env:
+          SKIP_BACKGROUND_STARTUP: "1"
+          DAEMON_API_TOKEN: "ci-token"
+        run: |
+          uv run --with-requirements requirements.txt python - <<'PY'
+          import json, os
+          os.environ.setdefault('SKIP_BACKGROUND_STARTUP','1')
+          os.environ.setdefault('DAEMON_API_TOKEN','ci-token')
+          from src.daemon import app
+          schema = app.openapi()
+          schema.get('info', {}).pop('version', None)
+          with open('openapi.json', 'w', encoding='utf-8') as f:
+              json.dump(schema, f, sort_keys=True, indent=2)
+          PY
+      - name: Upload OpenAPI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: openapi-schema
+          path: openapi.json

@@ -21,18 +21,8 @@ import { StatusBadge } from './components/StatusBadge';
 import { Button } from './components/Button';
 import { TokenPrompt } from './components/TokenPrompt';
 import { ArtworkCard } from './components/ArtworkCard';
-import { musicstreamService, type BackgroundJob } from './services/api';
+import { musicstreamService, type BackgroundJob, type Track, type LibraryItem } from './services/api';
 import { useHealthWS, type ServiceHealth } from './hooks/useHealthWS';
-
-interface TrackItem {
-  id: number;
-  title: string;
-  artist: string;
-  album: string;
-  status: string;
-  method: string | null;
-  updated_at: string | null;
-}
 
 interface MetricItem {
   id: string;
@@ -173,7 +163,7 @@ function App() {
 
             {/* §W3 T26: degraded-token banner — the hourly probe self-heals,
                 this tells the operator why downloads may stall if it can't. */}
-            {(authStatus as any)?.token_degraded && (
+            {authStatus?.token_degraded && (
               <div className="col-span-12 mb-4">
                 <div className="bg-warning/10 border border-warning/20 rounded-lg p-4 flex items-start space-x-3">
                   <AlertTriangle className="text-warning w-5 h-5 mt-0.5" />
@@ -234,7 +224,7 @@ function App() {
                   data={healthTableData}
                   columns={[
                     { header: 'Process', accessor: 'service' },
-                    { header: 'Status', accessor: (item) => <StatusBadge label={item.status} status={item.status as any} /> },
+                    { header: 'Status', accessor: (item) => <StatusBadge label={item.status} status={item.status} /> },
                     { header: 'Latency', accessor: (item) => item.latency_ms == null ? '—' : `${item.latency_ms}ms` },
                     { header: 'Updated', accessor: (item) => new Date(item.updated_at).toLocaleTimeString() },
                   ]}
@@ -253,7 +243,7 @@ function App() {
                           <span className="text-sm font-medium">{service.service}</span>
                           <span className="text-[10px] text-muted font-mono">{new Date(service.updated_at).toLocaleTimeString()}</span>
                         </div>
-                        <StatusBadge label={service.status} status={service.status as any} />
+                        <StatusBadge label={service.status} status={service.status} />
                       </div>
                     ))}
                     {healthData.length === 0 && <div className="text-center py-8 text-muted text-sm italic">Waiting for telemetry...</div>}
@@ -292,7 +282,7 @@ function App() {
                 </Button>
               )}
             </div>
-            <DataTable<TrackItem> 
+            <DataTable<Track> 
               data={tracks ?? []}
               isLoading={isTracksLoading}
               columns={[
@@ -301,7 +291,7 @@ function App() {
                 { header: 'Status', accessor: (item) => <span className="capitalize">{item.status.replace('_', ' ')}</span> },
                 { header: 'Method', accessor: (item) => <span className="text-xs opacity-60">{item.method || '-'}</span> },
                 { header: 'Updated', accessor: (item) => item.updated_at ? new Date(item.updated_at).toLocaleString() : '-' },
-                { header: '', accessor: (item: any) => (
+                { header: '', accessor: (item: Track) => (
                   item.blocked
                     ? <span className="text-[10px] uppercase tracking-widest text-error font-bold">Blocked</span>
                     : <Button variant="ghost" size="sm" onClick={() => blockTrackMut.mutate(item.id)} disabled={blockTrackMut.isPending}>Block</Button>
@@ -541,7 +531,7 @@ function LibraryView() {
         page,
         page_size: pageSize,
       }),
-    placeholderData: (prev: any) => prev,
+    placeholderData: (prev) => prev,
   });
 
   const unblockMut = useMutation({
@@ -582,20 +572,20 @@ function LibraryView() {
         </select>
       </div>
 
-      <DataTable<any>
+      <DataTable<LibraryItem>
         data={data?.items ?? []}
         isLoading={isLoading}
         columns={[
           { header: 'Title', accessor: 'title', className: 'text-primary font-medium' },
           { header: 'Artist', accessor: 'artist' },
-          { header: 'Album', accessor: (r: any) => r.album ?? '-' },
+          { header: 'Album', accessor: (r: LibraryItem) => r.album ?? '-' },
           {
-            header: 'Format', accessor: (r: any) =>
+            header: 'Format', accessor: (r: LibraryItem) =>
               <span className="uppercase text-xs opacity-70">{r.format ?? '-'}</span>,
           },
-          { header: 'Status', accessor: (r: any) =>
+          { header: 'Status', accessor: (r: LibraryItem) =>
             <StatusBadge label={r.status} status={r.status === 'downloaded' ? 'online' : r.status === 'failed' ? 'offline' : 'idle'} /> },
-          { header: '', accessor: (r: any) =>
+          { header: '', accessor: (r: LibraryItem) =>
             r.blocked
               ? (
                 <span className="flex items-center gap-2">

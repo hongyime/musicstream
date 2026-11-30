@@ -1467,9 +1467,9 @@ def _get_auth_manager(*, fresh: bool = False):
             )
     return _active_auth_manager
 
-@app.api_route(
+@app.get(
     "/auth/spotify/login",
-    methods=["GET", "POST"],
+    operation_id="spotify_login_get",
 )
 async def spotify_login(request: Request):
     # NOTE: This route is intentionally NOT gated by `require_auth`.
@@ -1494,6 +1494,15 @@ async def spotify_login(request: Request):
     # POST to accounts.spotify.com/authorize and trigger Spotify's "Oops!"
     # error page (it only serves GET there).
     return RedirectResponse(auth_url, status_code=303)
+
+@app.post(
+    "/auth/spotify/login",
+    operation_id="spotify_login_post",
+)
+async def spotify_login_post(request: Request):
+    # Same bootstrap as GET (dashboard form POST); distinct route so FastAPI
+    # generates a unique, deterministic OpenAPI operationId per method.
+    return await spotify_login(request)
 
 @app.get("/auth/spotify/callback")
 async def spotify_callback(code: str = None, error: str = None):

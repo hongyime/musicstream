@@ -82,7 +82,7 @@ class TestFetchRecommendations:
         with patch.object(d._lb_session, "get", return_value=mock_resp) as mock_get:
             d._rl.is_healthy = MagicMock(return_value=True)
             d._rl.record_success = MagicMock()
-            recs = d._fetch_recommendations(100)
+            d._fetch_recommendations(100)
 
         call_args = mock_get.call_args
         url = call_args[0][0]

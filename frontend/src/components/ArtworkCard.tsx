@@ -19,7 +19,7 @@ export const ArtworkCard: React.FC = () => {
       alert('Artwork refresh triggered successfully.');
       queryClient.invalidateQueries({ queryKey: ['artworkReport'] });
     },
-    onError: (error: any) => {
+    onError: (error: Error) => {
       alert(`Failed to trigger artwork refresh: ${error.message}`);
     }
   });

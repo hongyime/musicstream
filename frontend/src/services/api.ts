@@ -29,7 +29,7 @@
 export interface ApiResponse<T> {
   data: T;
   error: string | null;
-  meta: Record<string, any>;
+  meta: Record<string, unknown>;
 }
 
 const API_BASE = '/api/musicstream';
@@ -107,7 +107,7 @@ export async function fetchApi<T>(
   try {
     result = (await response.json()) as ApiResponse<T>;
   } catch (e) {
-    throw new Error(`HTTP ${response.status}: response was not JSON`);
+    throw new Error(`HTTP ${response.status}: response was not JSON`, { cause: e });
   }
 
   if (!response.ok || result.error) {
@@ -137,6 +137,29 @@ export interface BackgroundJob {
   result: unknown;
 }
 
+export interface Track {
+  id: number;
+  title: string;
+  artist: string;
+  album: string | null;
+  status: string;
+  method: string | null;
+  updated_at: string | null;
+  blocked?: boolean;
+}
+
+export interface LibraryItem {
+  id: number;
+  title: string;
+  artist: string;
+  album: string | null;
+  status: string;
+  format: string | null;
+  blocked: boolean;
+  duration_ms: number | null;
+  file_path: string | null;
+}
+
 export const musicstreamService = {
   getStats: () =>
     fetchApi<{
@@ -149,7 +172,7 @@ export const musicstreamService = {
     }>('/stats'),
 
   getTracks: (status: string) =>
-    fetchApi<any[]>(`/tracks?status=${encodeURIComponent(status)}`),
+    fetchApi<Track[]>(`/tracks?status=${encodeURIComponent(status)}`),
 
   getMetrics: () =>
     fetchApi<
@@ -163,11 +186,11 @@ export const musicstreamService = {
       }[]
     >('/metrics'),
 
-  resetFailed: () => fetchApi<any>('/tracks/reset-failed', { method: 'POST' }),
+  resetFailed: () => fetchApi<unknown>('/tracks/reset-failed', { method: 'POST' }),
 
-  sync: () => fetchApi<any>('/sync', { method: 'POST' }),
+  sync: () => fetchApi<unknown>('/sync', { method: 'POST' }),
 
-  runIntegrityCheck: () => fetchApi<any>('/integrity', { method: 'POST' }),
+  runIntegrityCheck: () => fetchApi<unknown>('/integrity', { method: 'POST' }),
 
   backup: () => fetchApi<BackgroundJob>('/backup', { method: 'POST' }),
 
@@ -185,8 +208,8 @@ export const musicstreamService = {
   followedArtistsSync: () => fetchApi<BackgroundJob>('/followed-artists-sync', { method: 'POST' }),
   likedArtistsExpand: () => fetchApi<BackgroundJob>('/liked-artists-expand', { method: 'POST' }),
   requeueStale: () => fetchApi<{ requeued: number }>('/tracks/requeue-stale', { method: 'POST' }),
-  upgradePass: () => fetchApi<any>('/upgrade-pass', { method: 'POST' }),
-  discoverWeekly: () => fetchApi<any>('/discover-weekly', { method: 'POST' }),
+  upgradePass: () => fetchApi<unknown>('/upgrade-pass', { method: 'POST' }),
+  discoverWeekly: () => fetchApi<unknown>('/discover-weekly', { method: 'POST' }),
   validateInvalidTracks: () => fetchRaw('/admin/validate-invalid-tracks', { method: 'POST' }),
   cleanupOrphansDryRun: () => fetchRaw('/admin/cleanup-orphans?dry_run=true', { method: 'POST' }),
   cleanupInvalidTracksDryRun: () => fetchRaw('/admin/cleanup-invalid-tracks?dry_run=true', { method: 'POST' }),
@@ -224,11 +247,7 @@ export const musicstreamService = {
     usp.set('page', String(params.page ?? 1));
     usp.set('page_size', String(params.page_size ?? 50));
     return fetchApi<{
-      items: {
-        id: number; title: string; artist: string; album: string | null;
-        status: string; format: string | null; blocked: boolean;
-        duration_ms: number | null; file_path: string | null;
-      }[];
+      items: LibraryItem[];
       total: number; page: number; page_size: number;
     }>(`/library?${usp.toString()}`);
   },
@@ -240,6 +259,6 @@ export const musicstreamService = {
     fetchApi<{ id: number; blocked: boolean }>(`/tracks/${id}/unblock`, { method: 'POST' }),
 
   // ── §W3 T23: discover-weekly trigger ──────────────────────────────────
-  runDiscoverWeekly: () => fetchApi<any>('/discover-weekly', { method: 'POST' }),
+  runDiscoverWeekly: () => fetchApi<unknown>('/discover-weekly', { method: 'POST' }),
 };
 

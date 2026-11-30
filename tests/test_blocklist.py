@@ -9,8 +9,6 @@ Blocked tracks must be inert everywhere:
 
 from __future__ import annotations
 
-import pytest
-
 from src.core import config
 from src.core.tasks import (
     auto_block_if_exhausted,
@@ -20,7 +18,7 @@ from src.core.tasks import (
 )
 from src.integrity.checker import IntegrityChecker
 from src.ingestion.downloader import DownloadOrchestrator
-from src.models import DownloadAttempt, Track
+from src.models import DownloadAttempt
 from tests.conftest import _make_track
 
 

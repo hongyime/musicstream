@@ -5,9 +5,9 @@ import argparse
 import json
 import os
 import sys
+from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlparse
-from urllib.request import urlopen
 
 from websockets.sync.client import connect
 
@@ -16,8 +16,16 @@ _DOMAINS = ("youtube.com", "google.com")
 
 
 def _cdp_websocket_url(cdp_url: str) -> str:
-    with urlopen(f"{cdp_url.rstrip('/')}/json/version", timeout=10) as response:  # noqa: S310 - local CDP URL only
-        payload = json.load(response)
+    parsed = urlparse(cdp_url.rstrip("/"))
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise ValueError(f"CDP URL must be http://host[:port], got {cdp_url!r}")
+    conn = HTTPConnection(parsed.hostname, parsed.port or 80, timeout=10)
+    try:
+        conn.request("GET", f"{parsed.path or ''}/json/version")
+        response = conn.getresponse()
+        payload = json.loads(response.read().decode("utf-8"))
+    finally:
+        conn.close()
     websocket_url = payload.get("webSocketDebuggerUrl")
     if not isinstance(websocket_url, str):
         raise RuntimeError("CDP endpoint did not provide a browser WebSocket URL")
