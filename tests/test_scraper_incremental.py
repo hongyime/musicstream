@@ -42,3 +42,27 @@ def test_incremental_sync_adds_new_playlist_source(session, monkeypatch) -> None
     assert source is not None
     assert source.source_type == SourceType.PLAYLIST.value
     assert source.track_count == 1
+
+
+def test_incremental_sync_updates_renamed_playlist(session, monkeypatch) -> None:
+    session.add(Source(
+        spotify_id="renamed",
+        name="Weekly Exploration for bryanseah234, week of 2026-05-11 Mon",
+        source_type=SourceType.PLAYLIST.value,
+        track_count=1,
+    ))
+    session.commit()
+
+    scraper = SpotifyScraper("test-client")
+    monkeypatch.setattr(scraper, "get_all_playlists", lambda: [{
+        "id": "renamed",
+        "name": "Weekly Exploration for bryanseah234, week of 2026-10-12 Mon",
+    }])
+    monkeypatch.setattr(scraper, "_get_playlist_meta", lambda _pid: {"snapshot_id": "same"})
+    monkeypatch.setattr(scraper, "get_playlist_tracks", lambda _pid, offset=0: [])
+    monkeypatch.setattr(scraper, "get_liked_songs", lambda: [])
+
+    scraper.incremental_sync(session)
+
+    source = session.query(Source).filter_by(spotify_id="renamed").first()
+    assert source.name.endswith("2026-10-12 Mon")

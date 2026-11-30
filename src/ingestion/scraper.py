@@ -304,20 +304,28 @@ class SpotifyScraper:
             known_ids = {s["spotify_id"] for s in playlist_sources}
             for pl in current_playlists:
                 pl_id = pl.get("id")
-                if not pl_id or pl_id in known_ids:
+                if not pl_id:
                     continue
-                source = self._get_or_create_source(
-                    session,
-                    spotify_id=pl_id,
-                    name=pl.get("name") or pl_id,
-                    source_type=SourceType.PLAYLIST.value,
+                pl_name = pl.get("name") or pl_id
+                source = next(
+                    (s for s in session.query(Source).filter(Source.spotify_id == pl_id)), None
                 )
-                playlist_sources.append({
-                    "id": source.id,
-                    "spotify_id": pl_id,
-                    "name": source.name,
-                    "snapshot_id": None,
-                })
+                if source is None:
+                    source = self._get_or_create_source(
+                        session,
+                        spotify_id=pl_id,
+                        name=pl_name,
+                        source_type=SourceType.PLAYLIST.value,
+                    )
+                    playlist_sources.append({
+                        "id": source.id,
+                        "spotify_id": pl_id,
+                        "name": source.name,
+                        "snapshot_id": None,
+                    })
+                elif source.name != pl_name:
+                    # Troi renames playlists in place (same ID, new week in the title).
+                    source.name = pl_name
                 known_ids.add(pl_id)
             session.commit()
 
