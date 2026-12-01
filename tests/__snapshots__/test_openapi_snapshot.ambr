@@ -90,6 +90,13 @@
         }),
         'ValidationError': dict({
           'properties': dict({
+            'ctx': dict({
+              'title': 'Context',
+              'type': 'object',
+            }),
+            'input': dict({
+              'title': 'Input',
+            }),
             'loc': dict({
               'items': dict({
                 'anyOf': list([
