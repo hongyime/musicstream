@@ -27,10 +27,11 @@ New tracks added to Spotify are downloaded and organized on disk within ~15 minu
 | Orchestration | Docker Compose |
 
 ## Requirements
-- Windows 11 + Docker Desktop (WSL2)
+- Windows 11 + Docker Desktop (WSL2) **or Linux with Docker**
 - External HDD for music storage
 - Python 3.12+
 - ffmpeg + chromaprint installed in container
+- **YouTube Premium account** (for Tier 2/4 downloads) with cookie sync configured — see [RUNBOOK: YouTube cookie setup](RUNBOOK.md#youtube-cookie-setup-required-for-tier-24)
 
 ## Quick Start
 

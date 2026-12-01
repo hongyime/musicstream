@@ -1,16 +1,20 @@
 [Unit]
 Description=Refresh Musicstream YouTube cookies from local Chrome CDP
-Requires=musicstream-youtube-chrome.service
-After=musicstream-youtube-chrome.service
+# Chrome is started manually with --remote-debugging-port=9224 on port 9224.
+# IMPORTANT: This service must run as the same user that owns the Chrome profile.
+# The User=bryan directive below ensures cookies.txt is written with correct ownership.
+# If you see "203/EXEC" or "/root/.local/bin/uv", the User directive was not applied.
+# Fix: sudo systemctl daemon-reload && sudo systemctl restart musicstream-youtube-cookie-sync.timer
 StartLimitIntervalSec=300
 StartLimitBurst=3
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/Projects/musicstream
+User=bryan
+WorkingDirectory=/home/bryan/Projects/musicstream
 Environment=YOUTUBE_CDP_URL=http://127.0.0.1:9224
-Environment=YOUTUBE_COOKIE_FILE=%h/Projects/musicstream/cookies.txt
+Environment=YOUTUBE_COOKIE_FILE=/home/bryan/Projects/musicstream/cookies.txt
 UMask=0077
-ExecStart=%h/.local/bin/uv run --with-requirements requirements.txt python -m src.scripts.sync_youtube_cookies
+ExecStart=/home/bryan/.local/bin/uv run --with-requirements requirements.txt python -m src.scripts.sync_youtube_cookies
 Restart=on-failure
 RestartSec=30

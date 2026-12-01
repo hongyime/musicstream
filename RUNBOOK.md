@@ -153,6 +153,69 @@ loopback or copy `cookies.txt` into chat. The browser disables extensions becaus
 export needs only the YouTube tab; the sync service retries a failed export after 30 seconds,
 so the daily 04:00 SGT browser recycle keeps the last known-good cookie snapshot until CDP is back.
 
+#### YouTube cookie setup (REQUIRED for Tier 2/4)
+
+**If this timer is not installed, YouTube downloads will fail with bot_challenge after
+cookies expire (~24-48 hours). This is a common oversight — verify setup on every deployment.**
+
+**Setup steps (one-time, on each Linux production host):**
+
+1. Start the dedicated Chrome profile and sign into YouTube:
+   ```bash
+   # Install the Chrome service (user-level)
+   systemctl --user link ~/Projects/musicstream/systemd/musicstream-youtube-chrome.service
+   systemctl --user enable --now musicstream-youtube-chrome.service
+   
+   # Chrome opens automatically. Sign into YouTube Premium in that window.
+   # The profile is at ~/.config/musicstream-youtube-cdp/
+   ```
+
+2. Install the cookie sync timer:
+   ```bash
+   # Install the sync service and timer (system-level, runs as bryan)
+   sudo systemctl link ~/Projects/musicstream/systemd/musicstream-youtube-cookie-sync.service
+   sudo systemctl link ~/Projects/musicstream/systemd/musicstream-youtube-cookie-sync.timer
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now musicstream-youtube-cookie-sync.timer
+   ```
+
+3. Verify the timer is active:
+   ```bash
+   systemctl list-timers musicstream-youtube-cookie-sync*
+   # Should show NEXT run time and LAST PASSED
+   
+   # Manual test:
+   sudo systemctl start musicstream-youtube-cookie-sync.service
+   # Should log: "YouTube cookie sync: cookies=43 changed=True"
+   ```
+
+4. Verify cookies are working:
+   ```bash
+   curl -s http://localhost:9079/health/deep | jq '.provider_limiter.providers.youtube'
+   # Should show request_count > 0, failure_count = 0
+   ```
+
+**Troubleshooting:**
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Timer shows `failed (Result: resources)` | Service tried to run as root | Verify `User=bryan` in `.service` file |
+| `No YouTube/Google cookies found` | Chrome not signed into YouTube | Open the musicstream Chrome profile and sign in |
+| `CDP endpoint did not provide WebSocket URL` | Chrome not running or CDP not listening | `systemctl --user status musicstream-youtube-chrome.service` |
+| `bot_challenge` errors in daemon logs | Cookies expired or invalid | Run sync manually, then restart daemon |
+| `203/EXEC` error | `%h` variable expanding to `/root` | Use absolute paths in ExecStart (fixed in repo) |
+
+**Monitoring:**
+
+Add to your monitoring checklist:
+```bash
+# Check cookie sync timer is active (run weekly)
+systemctl list-timers musicstream-youtube-cookie-sync* | grep -q "NEXT" || echo "WARNING: Cookie timer not installed"
+
+# Check for bot_challenge in last 24h (run daily)
+docker logs musicstream-daemon 2>&1 | grep -c "bot_challenge" | xargs -I{} sh -c 'test {} -gt 0 && echo "WARNING: {} bot_challenge errors"'
+```
+
 ### Worker concurrency ramp
 
 `uvicorn --workers 1` and `MAX_CONCURRENT_WORKERS` are different controls. Keep
@@ -327,3 +390,51 @@ the mounted volume contains `.musicstream-ready` and is writable by `musicstream
 Create that empty marker once on the verified music volume; never create it in a
 host-directory fallback. A failed marker or dependency check exits non-zero so
 Docker's `unless-stopped` policy can retry safely.
+
+---
+
+## 10. Production deployment checklist
+
+Run this checklist after every deployment to a new or rebuilt Linux host:
+
+```bash
+# Run the automated verification script
+./scripts/verify_youtube_cookie_setup.sh
+```
+
+### Manual checklist
+
+| Step | Command | Expected |
+|------|---------|----------|
+| 1. Docker containers running | `docker ps` | `musicstream-daemon`, `musicstream-postgres`, `musicstream-yt-pot-provider` all `Up (healthy)` |
+| 2. Health check | `curl -s http://localhost:9079/health` | `{"status":"ok","db":true}` |
+| 3. Deep health | `curl -s http://localhost:9079/health/deep` | `status: ok`, `scheduler_running: true`, `reasons: []` |
+| 4. Downloads active | `curl -s http://localhost:9079/health/deep \| jq .download_liveness` | `downloading > 0` or `success_1h > 0` |
+| 5. YouTube cookies | `systemctl list-timers musicstream-youtube-cookie-sync*` | Timer shows `NEXT` run time |
+| 6. Cookie freshness | `ls -la ~/Projects/musicstream/cookies.txt` | File modified <24h ago |
+| 7. No bot_challenge | `docker logs musicstream-daemon 2>&1 \| grep -c bot_challenge` | Returns `0` or low count |
+| 8. Compose autostart | `systemctl is-enabled musicstream-compose.service` | `enabled` |
+
+### Common deployment oversights
+
+These issues have caused production failures in the past. Verify each one:
+
+1. **YouTube cookie timer not installed** — Downloads fail with bot_challenge after ~24h
+   - Fix: See [YouTube cookie setup](#youtube-cookie-setup-required-for-tier-24)
+   - Verify: `./scripts/verify_youtube_cookie_setup.sh`
+
+2. **Wrong DATABASE_URL driver** — SQLAlchemy 2.x defaults to psycopg (v3), but we install psycopg2-binary
+   - Fix: Ensure `DATABASE_URL=postgresql+psycopg2://...` in docker-compose.yml
+   - Symptom: `ModuleNotFoundError: No module named 'psycopg'`
+
+3. **Multiple uvicorn workers** — Breaks scheduler singleton and librespot session
+   - Fix: Ensure `--workers 1` in Dockerfile.daemon or docker-entrypoint.sh
+   - Symptom: Duplicate cron jobs, Spotify account lockouts
+
+4. **Missing `.musicstream-ready` marker** — Daemon rejects `/media` mount
+   - Fix: `touch /media/seagatefatgreenNADD1400music/music/.musicstream-ready`
+   - Symptom: Daemon exits with `media_ready=false`
+
+5. **Chrome not signed into YouTube** — Cookie sync finds no cookies
+   - Fix: Open `musicstream-youtube-chrome.service` Chrome window and sign in
+   - Symptom: `No YouTube/Google cookies found in the configured CDP browser`
