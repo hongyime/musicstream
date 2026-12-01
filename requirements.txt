@@ -34,7 +34,7 @@ SpotiFLAC==0.2.6
 fastapi[all]==0.103.2
 uvicorn[standard]==0.54.0
 websockets~=14.1
-httpx==0.28.1
+httpx==0.29.0
 pydantic==2.13.4
 
 # Daemon
