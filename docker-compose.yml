@@ -107,7 +107,7 @@ services:
       # must be measured separately (top-15 allocations are not total heap).
       - MALLOC_ARENA_MAX=2
       - MALLOC_TRIM_THRESHOLD_=100000
-      - DATABASE_URL=postgresql://musicstream:${POSTGRES_PASSWORD}@postgres:5432/musicstream
+      - DATABASE_URL=postgresql+psycopg2://musicstream:${POSTGRES_PASSWORD}@postgres:5432/musicstream
       - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID}
       - SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET}
       - SPOTIFY_TOKEN_CACHE=/app/spotify_token.json
