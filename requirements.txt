@@ -32,7 +32,9 @@ SpotiFLAC==0.2.6
 
 # HTTP & API
 fastapi[all]==0.103.2
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.23.2
+# NOTE: pinned to <0.24 due to spotdl constraint. Do NOT upgrade uvicorn
+# until spotdl releases a version compatible with uvicorn>=0.24.
 websockets~=14.1
 httpx==0.29.0
 pydantic==2.13.4
