@@ -17,7 +17,7 @@ jobs:
         with:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v7
-      - name: Generate OpenAPI schema
+      - name: Generate OpenAPI schema (head)
         env:
           SKIP_BACKGROUND_STARTUP: "1"
           DAEMON_API_TOKEN: "ci-token"
@@ -29,11 +29,36 @@ jobs:
           from src.daemon import app
           schema = app.openapi()
           schema.get('info', {}).pop('version', None)
-          with open('openapi.json', 'w', encoding='utf-8') as f:
+          with open('openapi-head.json', 'w', encoding='utf-8') as f:
               json.dump(schema, f, sort_keys=True, indent=2)
           PY
+      - name: Generate OpenAPI schema (base)
+        env:
+          SKIP_BACKGROUND_STARTUP: "1"
+          DAEMON_API_TOKEN: "ci-token"
+        run: |
+          git show origin/${{ github.base_ref }}:src/daemon.py >/dev/null 2>&1 || exit 0
+          git worktree add --detach /tmp/base-openapi origin/${{ github.base_ref }}
+          uv run --project /tmp/base-openapi --with-requirements /tmp/base-openapi/requirements.txt python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, '/tmp/base-openapi')
+          os.environ.setdefault('SKIP_BACKGROUND_STARTUP','1')
+          os.environ.setdefault('DAEMON_API_TOKEN','ci-token')
+          from src.daemon import app
+          schema = app.openapi()
+          schema.get('info', {}).pop('version', None)
+          with open('openapi-base.json', 'w', encoding='utf-8') as f:
+              json.dump(schema, f, sort_keys=True, indent=2)
+          PY
+      - name: Breaking change check
+        if: hashFiles('openapi-base.json') != ''
+        uses: oasdiff/oasdiff-action/breaking@main
+        with:
+          base: openapi-base.json
+          revision: openapi-head.json
+          fail-on: ERR
       - name: Upload OpenAPI artifact
         uses: actions/upload-artifact@v7
         with:
           name: openapi-schema
-          path: openapi.json
+          path: openapi-head.json
