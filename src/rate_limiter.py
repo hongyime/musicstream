@@ -24,6 +24,18 @@ from typing import Any, Callable, Deque, Dict, Optional
 logger = logging.getLogger(__name__)
 # ── Config dataclass ───────────────────────────────────────────────────────────
 
+class ProviderThrottleError(RuntimeError):
+    """The adaptive limiter refused a permit (enforced backoff / capacity).
+
+    A throttle skip is not a provider failure: callers should skip the call
+    for now without recording a circuit-breaker failure.
+    """
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"provider '{provider}' is throttled; call skipped")
+        self.provider = provider
+
+
 @dataclass(frozen=True)
 class ServiceRateConfig:
     """Immutable rate-limit configuration for a single external service."""
@@ -613,7 +625,8 @@ class AdaptiveProviderLimiter:
     ) -> Any:
         """Call a provider while recording its outcome, optionally enforcing its limits."""
         permit = self.acquire(provider, enforce=enforce)
-        assert permit is not None
+        if permit is None:
+            raise ProviderThrottleError(provider)
         try:
             result = callback(*args, **kwargs)
         except Exception as exc:
@@ -704,3 +717,18 @@ def get_adaptive_provider_limiter() -> AdaptiveProviderLimiter:
             if _adaptive_provider_limiter is None:
                 _adaptive_provider_limiter = AdaptiveProviderLimiter()
     return _adaptive_provider_limiter
+
+
+_shared_rate_limiter: Optional[ServiceRateLimiter] = None
+_shared_rate_limiter_lock = threading.Lock()
+
+
+def get_shared_rate_limiter() -> ServiceRateLimiter:
+    """Process-wide ServiceRateLimiter so every caller of a service (e.g. the
+    tagger and ListenBrainz discovery for MusicBrainz) shares one circuit breaker."""
+    global _shared_rate_limiter
+    if _shared_rate_limiter is None:
+        with _shared_rate_limiter_lock:
+            if _shared_rate_limiter is None:
+                _shared_rate_limiter = ServiceRateLimiter()
+    return _shared_rate_limiter

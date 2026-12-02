@@ -23,7 +23,9 @@ import os
 import shutil
 import socket
 import tempfile
-from dataclasses import dataclass
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -33,7 +35,12 @@ from sqlalchemy.orm import Session
 
 from src.exceptions import MusicBrainzError, TaggingError
 from src.models import Track
-from src.rate_limiter import ServiceRateLimiter, get_adaptive_provider_limiter
+from src.rate_limiter import (
+    ProviderThrottleError,
+    ServiceRateLimiter,
+    get_adaptive_provider_limiter,
+    get_shared_rate_limiter,
+)
 
 # ── Optional heavy imports (graceful degradation) ─────────────────────────────
 
@@ -90,6 +97,54 @@ class MBData:
     album:        Optional[str] = None
     year:         Optional[str] = None
     track_number: Optional[int] = None
+
+
+# ── B3: per-album MusicBrainz release cache ──────────────────────────────────
+# One release GET (inc=recordings) resolves every track of an album, so the
+# other tracks of a 10-track album cost no MusicBrainz request at all.
+
+_ALBUM_RELEASE_CACHE_MAX = 256
+
+
+@dataclass
+class _AlbumRelease:
+    release_id: str
+    by_position: dict[tuple[int, str], MBData] = field(default_factory=dict)
+    by_title: dict[str, list[MBData]] = field(default_factory=dict)
+
+
+_album_release_cache: "OrderedDict[str, _AlbumRelease]" = OrderedDict()
+_album_release_cache_lock = threading.Lock()
+
+
+def _norm_title(value: Optional[str]) -> str:
+    return "".join(ch for ch in (value or "").casefold() if ch.isalnum())
+
+
+def _album_cache_get(album_key: str) -> Optional[_AlbumRelease]:
+    with _album_release_cache_lock:
+        entry = _album_release_cache.get(album_key)
+        if entry is not None:
+            _album_release_cache.move_to_end(album_key)
+        return entry
+
+
+def _album_cache_put(album_key: str, entry: _AlbumRelease) -> None:
+    with _album_release_cache_lock:
+        _album_release_cache[album_key] = entry
+        _album_release_cache.move_to_end(album_key)
+        while len(_album_release_cache) > _ALBUM_RELEASE_CACHE_MAX:
+            _album_release_cache.popitem(last=False)
+
+
+def _album_cache_match(entry: _AlbumRelease, track: Track) -> Optional[MBData]:
+    title = _norm_title(track.title)
+    number = getattr(track, "track_number", None)
+    hit = entry.by_position.get((number, title)) if number else None
+    if hit is None:
+        same_title = entry.by_title.get(title, [])
+        hit = same_title[0] if len(same_title) == 1 else None
+    return replace(hit) if hit is not None else None
 
 
 @dataclass
@@ -284,7 +339,7 @@ class MetadataTagger:
         rate_limiter: Optional[ServiceRateLimiter] = None,
     ) -> None:
         self._acoustid_key = acoustid_api_key or os.environ.get("ACOUSTID_API_KEY", "")
-        self._rl = rate_limiter or ServiceRateLimiter()
+        self._rl = rate_limiter or get_shared_rate_limiter()
         self._provider_limiter = get_adaptive_provider_limiter()
         self._mb_session = requests.Session()
         self._mb_session.headers.update({"User-Agent": MB_USER_AGENT})
@@ -355,10 +410,9 @@ class MetadataTagger:
 
         query = f'track:"{track.title}" artist:"{track.artist}"'
         try:
-            self._rl.wait("spotify", attempt=0)
             resp = self._provider_limiter.observe_call(
                 "spotify_api", sp.search,
-                q=query, type="track", limit=1, market="from_token",
+                q=query, type="track", limit=1, market="from_token", enforce=True,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("Spotify backfill search failed for track %d: %s", track.id, exc)
@@ -453,7 +507,10 @@ class MetadataTagger:
 
         # ── Step 1b: AcoustID fingerprint (populates track.acoustid_id and
         #             track.mb_recording_id before the MusicBrainz lookup) ────
-        if ACOUSTID_AVAILABLE and self._acoustid_key:
+        # B3: an ISRC already pins the MB recording and artwork is already
+        # known, so a fingerprint lookup would add nothing but an API call.
+        if (ACOUSTID_AVAILABLE and self._acoustid_key
+                and not (track.isrc and track.cover_art_url)):
             self._fingerprint(file_path, track=track, session=session)
 
         # ── Step 2: attempt MusicBrainz lookup ────────────────────────────────
@@ -461,6 +518,8 @@ class MetadataTagger:
         if self._rl.is_healthy("musicbrainz"):
             try:
                 mb_data = self._fetch_musicbrainz(track)
+            except ProviderThrottleError:
+                logger.info("MusicBrainz throttled; tagging %r without MB data this pass", track.title)
             except MusicBrainzError as exc:
                 logger.warning("MusicBrainz lookup failed for %r: %s", track.title, exc)
                 self._rl.record_failure("musicbrainz")
@@ -559,6 +618,90 @@ class MetadataTagger:
         Returns MBData on success, None if nothing found.
         Raises MusicBrainzError on HTTP/network errors.
         """
+        album_key = getattr(track, "spotify_album_id", None)
+        if album_key:
+            entry = _album_cache_get(album_key)
+            if entry is not None:
+                cached = _album_cache_match(entry, track)
+                if cached is not None:
+                    return cached
+
+        mb = self._fetch_musicbrainz_uncached(track)
+        if mb and album_key and mb.release_id and _album_cache_get(album_key) is None:
+            if self._prime_album_cache(album_key, mb, track):
+                entry = _album_cache_get(album_key)
+                cached = _album_cache_match(entry, track) if entry else None
+                if cached is not None:
+                    return cached
+        return mb
+
+    def _prime_album_cache(self, album_key: str, mb: MBData, track: Track) -> bool:
+        """Fetch *mb*'s release tracklist once and cache it for the album.
+
+        Only caches when the release title matches the track's album, so a
+        compilation that happens to contain the recording is never bound to
+        the album. Failures are non-fatal: per-track lookups still work.
+        """
+        if not mb.release_id or _norm_title(mb.album) != _norm_title(track.album):
+            return False
+        try:
+            resp = self._provider_limiter.observe_call(
+                "musicbrainz", self._mb_session.get,
+                f"{MB_WS2_BASE}/release/{mb.release_id}",
+                params={"inc": "recordings artist-credits", "fmt": "json"}, enforce=True,
+                timeout=10,
+            )
+        except (ProviderThrottleError, requests.RequestException) as exc:
+            logger.debug("Release prefetch skipped for %s: %s", mb.release_id, exc)
+            return False
+        if resp.status_code != 200:
+            return False
+        entry = self._parse_release(resp.json())
+        if entry is None:
+            return False
+        _album_cache_put(album_key, entry)
+        return True
+
+    @staticmethod
+    def _parse_release(rel: dict) -> Optional[_AlbumRelease]:
+        if not isinstance(rel, dict) or not rel.get("id"):
+            return None
+
+        def _credit(obj: dict) -> Optional[str]:
+            credits = obj.get("artist-credit") or []
+            first = credits[0] if credits else None
+            if isinstance(first, dict):
+                return first.get("name") or (first.get("artist") or {}).get("name")
+            return first if isinstance(first, str) else None
+
+        entry = _AlbumRelease(release_id=rel["id"])
+        year = (rel.get("date") or "")[:4] or None
+        for medium in rel.get("media") or []:
+            if not isinstance(medium, dict):
+                continue
+            for item in medium.get("tracks") or []:
+                rec = item.get("recording") or {}
+                try:
+                    number: Optional[int] = int(item.get("position") or item.get("number"))
+                except (TypeError, ValueError):
+                    number = None
+                title = rec.get("title") or item.get("title")
+                data = MBData(
+                    recording_id=rec.get("id"),
+                    release_id=rel["id"],
+                    title=title,
+                    artist=_credit(rec) or _credit(item) or _credit(rel),
+                    album=rel.get("title"),
+                    year=year,
+                    track_number=number,
+                )
+                key = _norm_title(title)
+                if number is not None:
+                    entry.by_position[(number, key)] = data
+                entry.by_title.setdefault(key, []).append(data)
+        return entry if entry.by_title else None
+
+    def _fetch_musicbrainz_uncached(self, track: Track) -> Optional[MBData]:
         # 1. ISRC lookup
         if track.isrc:
             mb = self._mb_lookup_isrc(track.isrc)
@@ -583,7 +726,6 @@ class MetadataTagger:
 
     def _mb_lookup_isrc(self, isrc: str) -> Optional[MBData]:
         """GET /ws/2/isrc/{isrc}?inc=releases&fmt=json"""
-        self._rl.wait("musicbrainz", attempt=0)
         url = f"{MB_WS2_BASE}/isrc/{isrc}"
         try:
             resp = self._provider_limiter.observe_call(
@@ -611,7 +753,6 @@ class MetadataTagger:
 
     def _mb_lookup_recording(self, recording_id: str) -> Optional[MBData]:
         """GET /ws/2/recording/{id}?inc=releases+artists&fmt=json"""
-        self._rl.wait("musicbrainz", attempt=0)
         url = f"{MB_WS2_BASE}/recording/{recording_id}"
         try:
             resp = self._provider_limiter.observe_call(
@@ -632,7 +773,6 @@ class MetadataTagger:
 
     def _mb_search(self, title: str, artist: str) -> Optional[MBData]:
         """GET /ws/2/recording?query=...&fmt=json — title+artist text search."""
-        self._rl.wait("musicbrainz", attempt=0)
         query = f'recording:"{title}" AND artist:"{artist}"'
         url = f"{MB_WS2_BASE}/recording"
         try:
@@ -741,12 +881,14 @@ class MetadataTagger:
             logger.warning("Fingerprinting failed for %r: %s", file_path, exc)
             return None
 
-        self._rl.wait("acoustid", attempt=0)
         try:
             results = self._provider_limiter.observe_call(
                 "acoustid", acoustid.lookup,
-                self._acoustid_key, fp_data, duration, meta="recordings",
+                self._acoustid_key, fp_data, duration, meta="recordings", enforce=True,
             )
+        except ProviderThrottleError:
+            logger.info("AcoustID throttled; skipping fingerprint lookup this pass")
+            return None
         except acoustid.WebServiceError as exc:
             logger.warning("AcoustID lookup failed: %s", exc)
             self._rl.record_failure("acoustid")

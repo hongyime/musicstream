@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -276,3 +276,14 @@ class TestAdaptiveProviderLimiter:
         enforced_metrics = enforcing.snapshot()["providers"]["youtube"]
         assert enforced_metrics["skipped_count"] == 1
         assert enforced_metrics["request_count"] == 1
+
+
+def test_observe_call_raises_provider_throttle_error_when_permit_refused():
+    from src.rate_limiter import ProviderThrottleError
+
+    limiter = AdaptiveProviderLimiter(enabled=True)
+    callback = MagicMock()
+    with patch.object(limiter, "acquire", return_value=None):
+        with pytest.raises(ProviderThrottleError):
+            limiter.observe_call("musicbrainz", callback, enforce=True)
+    callback.assert_not_called()

@@ -640,3 +640,156 @@ class TestMusicBrainzPreservation:
         assert result is not None
         assert result.recording_id == "text-search-result"
         assert result.title == "Fallback Song"
+
+
+# ── B3: MusicBrainz 503-storm fixes ───────────────────────────────────────────
+
+def _passthrough_limiter():
+    """Adaptive-limiter stand-in that never sleeps (unit tests only)."""
+    lim = MagicMock()
+    lim.observe_call.side_effect = lambda provider, cb, *a, enforce=False, **kw: cb(*a, **kw)
+    return lim
+
+
+def _tag_file_isolated(tagger, track, tmp_path, **patches):
+    """Run tag_file with every network / file side effect stubbed out."""
+    import contextlib
+    f = tmp_path / "x.mp3"
+    f.write_bytes(b"\x00")
+    defaults = {
+        "_backfill_spotify_for_lb_track": MagicMock(),
+        "_read_embedded_tags": MagicMock(return_value={}),
+        "_fetch_cover_art": MagicMock(return_value=None),
+        "_write_tags": MagicMock(),
+        "_update_db": MagicMock(),
+    }
+    defaults.update(patches)
+    with contextlib.ExitStack() as stack:
+        for name, mock in defaults.items():
+            stack.enter_context(patch.object(tagger, name, mock))
+        return tagger.tag_file(str(f), track, MagicMock())
+
+
+class TestMusicBrainzThrottle:
+    def test_mb_lookup_does_not_double_sleep_and_handles_throttle_skip(self, tmp_path):
+        from src.rate_limiter import ProviderThrottleError
+
+        tagger = _make_tagger()
+        tagger._provider_limiter = _passthrough_limiter()
+        ok = MagicMock(status_code=200)
+        ok.json.return_value = {"recordings": [{"id": "rec-1", "title": "T"}]}
+        with patch.object(tagger._rl, "wait") as wait, \
+             patch.object(tagger._mb_session, "get", return_value=ok):
+            tagger._mb_lookup_isrc("USRC1")
+            tagger._mb_lookup_recording("rec-1")
+            tagger._mb_search("T", "A")
+        wait.assert_not_called()
+
+        # A throttle skip (limiter refuses a permit) is not a MusicBrainz failure.
+        tagger = _make_tagger()
+        track = _make_track_stub()
+        with patch("src.ingestion.tagger.MUTAGEN_AVAILABLE", True), \
+             patch.object(tagger._rl, "record_failure") as record_failure:
+            result = _tag_file_isolated(
+                tagger, track, tmp_path,
+                _fetch_musicbrainz=MagicMock(side_effect=ProviderThrottleError("musicbrainz")),
+            )
+        assert result.mb_recording_id is None
+        record_failure.assert_not_called()
+
+    def test_shared_musicbrainz_circuit_breaker(self):
+        from src.discovery.listenbrainz import ListenBrainzDiscovery
+        from src.ingestion.tagger import MusicBrainzError as TaggerMBError  # noqa: F401
+
+        discovery = ListenBrainzDiscovery(token="t", username="u")
+        discovery._provider_limiter = _passthrough_limiter()
+        tagger = _make_tagger()
+        busy = MagicMock(status_code=503, text="busy")
+        with patch.object(discovery._mb_session, "get", return_value=busy):
+            for _ in range(discovery._rl.CIRCUIT_BREAKER_THRESHOLD):
+                try:
+                    discovery._fetch_mb_metadata("mbid")
+                except Exception:
+                    pass
+        assert not tagger._rl.is_healthy("musicbrainz"), \
+            "a CB tripped by ListenBrainz must also stop the tagger"
+
+
+class TestAlbumReleaseCache:
+    ALBUM = "spotify-album-1"
+
+    @staticmethod
+    def _tracks():
+        return [
+            _make_track_stub(
+                id=i, spotify_album_id=TestAlbumReleaseCache.ALBUM, isrc=f"ISRC{i:02d}",
+                title=f"Song {i}", artist="Band", album="Great Album", track_number=i,
+                mb_recording_id=None,
+            )
+            for i in range(1, 11)
+        ]
+
+    @staticmethod
+    def _fake_get(calls):
+        release = {
+            "id": "rel-1", "title": "Great Album", "date": "2020-01-02",
+            "artist-credit": [{"name": "Band"}],
+            "media": [{"position": 1, "tracks": [
+                {"position": i, "number": str(i), "title": f"Song {i}",
+                 "recording": {"id": f"rec-{i}", "title": f"Song {i}",
+                               "artist-credit": [{"name": "Band"}]}}
+                for i in range(1, 11)
+            ]}],
+        }
+
+        def get(url, params=None, timeout=None):
+            calls.append(url)
+            resp = MagicMock(status_code=200)
+            if "/isrc/" in url:
+                n = int(url.rsplit("ISRC", 1)[1])
+                resp.json.return_value = {"recordings": [{
+                    "id": f"rec-{n}", "title": f"Song {n}",
+                    "artist-credit": [{"name": "Band"}],
+                    "releases": [{"id": "rel-1", "title": "Great Album", "date": "2020-01-02"}],
+                }]}
+            elif "/release/" in url:
+                resp.json.return_value = release
+            else:
+                resp.status_code = 404
+            return resp
+        return get
+
+    def test_album_release_cache_reuses_release_recordings(self):
+        calls: list[str] = []
+        tagger = _make_tagger()
+        tagger._provider_limiter = _passthrough_limiter()
+        with patch.object(tagger._mb_session, "get", side_effect=self._fake_get(calls)):
+            results = [tagger._fetch_musicbrainz(t) for t in self._tracks()]
+        assert len(calls) <= 2, f"cold cache: {len(calls)} MB GETs for a 10-track album"
+        assert [r.recording_id for r in results] == [f"rec-{i}" for i in range(1, 11)]
+        assert all(r.release_id == "rel-1" and r.track_number == i
+                   for i, r in enumerate(results, 1))
+
+        warm: list[str] = []
+        tagger2 = _make_tagger()
+        tagger2._provider_limiter = _passthrough_limiter()
+        with patch.object(tagger2._mb_session, "get", side_effect=self._fake_get(warm)):
+            for t in self._tracks():
+                tagger2._fetch_musicbrainz(t)
+        assert len(warm) <= 1, f"warm cache: {len(warm)} MB GETs"
+
+
+class TestAcoustIdGate:
+    def test_acoustid_skipped_when_isrc_and_artwork_present(self, tmp_path):
+        tagger = _make_tagger()
+        fp = MagicMock(return_value=None)
+        with patch("src.ingestion.tagger.MUTAGEN_AVAILABLE", True), \
+             patch("src.ingestion.tagger.ACOUSTID_AVAILABLE", True):
+            _tag_file_isolated(tagger, _make_track_stub(), tmp_path,
+                               _fingerprint=fp, _fetch_musicbrainz=MagicMock(return_value=None))
+            assert fp.call_count == 0
+
+            lb_track = _make_track_stub(spotify_uri="mb:rec-9", isrc=None)
+            _tag_file_isolated(tagger, lb_track, tmp_path,
+                               _fingerprint=fp, _fetch_musicbrainz=MagicMock(return_value=None))
+            assert fp.call_count == 1
