@@ -1,3 +1,8 @@
+## 2026-12-03 — Phase 2 in progress (branch feat/execution-plan-phase2-3)
+- Done: B1 (2ded74d spotdl retired, match_filter pre-download duration veto, single executor + keyset sweep; curl-cffi now explicit yt-dlp extra), B3 (f95fc2f ProviderThrottleError, shared MB circuit breaker, album release cache, AcoustID gate), A2 (scraper snapshot trust + bounded liked-artist expand).
+- Next: C3 → D → E, then Phase 3 F1/F2 (read-only spikes) → A3; then PR + merge.
+- Awaiting user approval: host systemd unit fix (/media/ultra-touch → seagate path) and daemon rebuild/redeploy (needed for uvicorn bump + Human Evals).
+
 # STATE
 ## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
 - Order: Phase 0 P1→P2→P3, Phase 1 B2→C1→A1→C2, Phase 2 B1→B3→A2→C3→D→E, Phase 3 F1→F2→A3 (spikes read-only; no compose/systemd/prod container changes without user approval).
