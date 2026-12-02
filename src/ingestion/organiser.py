@@ -28,7 +28,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
@@ -49,6 +49,24 @@ _WINDOWS_RESERVED = {
 }
 
 
+# Unowned-file adoption thresholds (B2). A real track is far above 100 kB;
+# truncated remnants from crashed runs (e.g. 597 kB stubs) fail on duration.
+_ADOPT_MIN_BYTES = 100_000
+_ADOPT_DURATION_TOLERANCE_S = 5.0
+
+_NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
+
+
+def _norm(value: Optional[str]) -> str:
+    return _NON_ALNUM_RE.sub(" ", (value or "").casefold()).strip()
+
+
+def _loose_match(tag_value: Optional[str], db_value: Optional[str]) -> bool:
+    """Case/punctuation-insensitive match; containment allows multi-artist
+    tags ("A, B") and suffixed titles ("Song - Remastered")."""
+    a, b = _norm(tag_value), _norm(db_value)
+    return bool(a and b) and (a == b or a in b or b in a)
+
 
 class FileOrganiser:
     """Moves tagged audio files into an organised directory structure."""
@@ -68,9 +86,24 @@ class FileOrganiser:
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
-    def organise(self, temp_path: str, track: Track, session: Session) -> str:
+    def organise(
+        self,
+        temp_path: str,
+        track: Track,
+        session: Session,
+        *,
+        replace_owned: bool = False,
+    ) -> str:
         """
         Move *temp_path* into the organised directory structure.
+
+        ``replace_owned`` is set by callers re-downloading a track that already
+        has a file (``upgrade_pass``): a different file at the track's own
+        destination is then atomically replaced instead of being kept, and an
+        unowned file at the destination is never adopted in place of the fresh
+        download. With the default ``False`` an owned destination is reused
+        only when its checksum matches, and a valid unowned file (matching
+        tags, duration and size) is adopted instead of quarantined.
 
         Steps:
           1. Determine the target extension from *temp_path*.
@@ -97,22 +130,32 @@ class FileOrganiser:
         final_path = self._build_path(track, ext)
         final_path = self._resolve_collision(final_path, track.id, session)
         if os.path.exists(final_path) and track.file_path == final_path:
-            sha256 = self._compute_sha256(final_path)
-            if not track.file_sha256 or sha256 != track.file_sha256:
+            existing_sha = self._compute_sha256(final_path)
+            if replace_owned:
+                temp_sha = self._compute_sha256(temp_path)
+                if temp_sha != existing_sha:
+                    return self._replace_owned_file(
+                        temp_path, final_path, track, session, temp_sha, fmt,
+                    )
+            elif not track.file_sha256 or existing_sha != track.file_sha256:
                 raise OrganiserError(
                     f"Track {track.id} owns {final_path!r}, but its checksum does not match"
                 )
-            self._update_db(session, track, final_path, sha256,
-                            os.path.getsize(final_path), fmt)
-            intent = session.get(DownloadIntent, track.id)
-            if intent:
-                session.delete(intent)
-            session.commit()
-            try:
-                self._write_sidecar_artwork(final_path)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("Sidecar artwork write failed (non-fatal): %s", exc)
-            return final_path
+            return self._finalize_in_place(session, track, final_path, existing_sha, fmt)
+
+        if (
+            not replace_owned
+            and os.path.exists(final_path)
+            and self._verify_unowned_candidate(final_path, temp_path, track)
+        ):
+            logger.info(
+                "Adopting verified unowned file at %r for track %d (tags, duration "
+                "and size match); fresh download left for temp cleanup",
+                final_path, track.id,
+            )
+            return self._finalize_in_place(
+                session, track, final_path, self._compute_sha256(final_path), fmt,
+            )
 
         sha256 = self._compute_sha256(temp_path)
         session.merge(DownloadIntent(track_id=track.id, staged_path=temp_path,
@@ -218,6 +261,131 @@ class FileOrganiser:
             logger.warning("Sidecar artwork write failed (non-fatal): %s", exc)
 
         return final_path
+
+    # ── Same-path finalize / replace / adopt helpers ──────────────────────────
+
+    def _finalize_in_place(
+        self, session: Session, track: Track, final_path: str, sha256: str, fmt: str,
+    ) -> str:
+        """Point *track* at a file already sitting at *final_path*."""
+        self._update_db(session, track, final_path, sha256,
+                        os.path.getsize(final_path), fmt)
+        intent = session.get(DownloadIntent, track.id)
+        if intent:
+            session.delete(intent)
+        session.commit()
+        try:
+            self._write_sidecar_artwork(final_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Sidecar artwork write failed (non-fatal): %s", exc)
+        return final_path
+
+    def _replace_owned_file(
+        self,
+        temp_path: str,
+        final_path: str,
+        track: Track,
+        session: Session,
+        temp_sha: str,
+        fmt: str,
+    ) -> str:
+        """Atomically overwrite the track's own file with *temp_path*.
+
+        The new bytes are staged next to the destination (same filesystem) and
+        swapped in with ``os.replace``, so readers see either the old or the new
+        file, never a partial one. The durable intent is committed first: if the
+        process dies after the swap, startup reconciliation finalizes the row.
+        """
+        import uuid
+
+        session.merge(DownloadIntent(track_id=track.id, staged_path=temp_path,
+                                     target_path=final_path, expected_sha256=temp_sha,
+                                     format=fmt))
+        session.commit()
+
+        staging = f"{final_path}.partial-{uuid.uuid4().hex[:8]}"
+        try:
+            shutil.copyfile(temp_path, staging)
+            if self._compute_sha256(staging) != temp_sha:
+                raise OrganiserError(f"Checksum changed while staging {temp_path!r}")
+            os.replace(staging, final_path)
+        except (OSError, shutil.Error, OrganiserError) as exc:
+            try:
+                os.unlink(staging)
+            except OSError:
+                pass
+            session.delete(session.get(DownloadIntent, track.id))
+            session.commit()
+            if isinstance(exc, OrganiserError):
+                raise
+            raise OrganiserError(
+                f"Failed to replace {final_path!r} with {temp_path!r}: {exc}"
+            ) from exc
+        logger.info("Replaced owned file %r with upgraded download %r", final_path, temp_path)
+
+        try:
+            os.unlink(temp_path)
+        except OSError as exc:
+            logger.debug("Could not remove consumed temp %r: %s", temp_path, exc)
+
+        # On a failure past this point the intent stays committed, so startup
+        # reconciliation finalizes the (already swapped-in) file.
+        self._update_db(session, track, final_path, temp_sha,
+                        os.path.getsize(final_path), fmt)
+        session.delete(session.get(DownloadIntent, track.id))
+        session.commit()
+        try:
+            self._write_sidecar_artwork(final_path)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Sidecar artwork write failed (non-fatal): %s", exc)
+        return final_path
+
+    def _verify_unowned_candidate(self, existing: str, temp_path: str, track: Track) -> bool:
+        """True when an unowned file at the destination is a complete copy of
+        this track that is at least as good as the fresh download.
+
+        Requires: >= ``_ADOPT_MIN_BYTES``; readable audio whose duration is
+        within ``_ADOPT_DURATION_TOLERANCE_S`` of the track (or of the fresh
+        download when the track has no duration); embedded title and artist
+        matching the track; and bitrate not meaningfully below the download.
+        Anything unreadable or ambiguous returns False (→ quarantine).
+        """
+        try:
+            if os.path.getsize(existing) < _ADOPT_MIN_BYTES:
+                return False
+            import mutagen
+
+            audio = mutagen.File(existing, easy=True)
+            if audio is None or getattr(audio, "info", None) is None:
+                return False
+            fresh = mutagen.File(temp_path, easy=True)
+            fresh_info: Any = getattr(fresh, "info", None)
+            fresh_length = float(getattr(fresh_info, "length", 0.0) or 0.0)
+
+            if track.duration_ms:
+                expected = track.duration_ms / 1000.0
+            elif fresh_length > 0:
+                expected = fresh_length
+            else:
+                return False
+            if abs(float(audio.info.length) - expected) > _ADOPT_DURATION_TOLERANCE_S:
+                return False
+
+            tags = audio.tags or {}
+            tag_title = " ".join(tags.get("title") or [])
+            tag_artist = " ".join(tags.get("artist") or [])
+            if not (_loose_match(tag_title, track.title)
+                    and _loose_match(tag_artist, track.artist)):
+                return False
+
+            existing_rate = getattr(audio.info, "bitrate", 0) or 0
+            fresh_rate = (getattr(fresh_info, "bitrate", 0) or 0) if fresh_info else 0
+            if existing_rate and fresh_rate and existing_rate < 0.9 * fresh_rate:
+                return False
+            return True
+        except Exception as exc:  # noqa: BLE001 — unreadable means "do not adopt"
+            logger.debug("Unowned candidate %r failed verification: %s", existing, exc)
+            return False
 
     # ── Path building ──────────────────────────────────────────────────────────
 

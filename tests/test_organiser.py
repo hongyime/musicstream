@@ -224,6 +224,118 @@ class TestResolveCollision:
 
 # ── organise() integration ────────────────────────────────────────────────────
 
+class TestOrganiseUpgradeAndAdoption:
+    """B2: same-path upgrade replacement and verified adoption of unowned files."""
+
+    @staticmethod
+    def _track(session, uri, **kw):
+        defaults = dict(spotify_uri=uri, title="Song", artist="Artist",
+                        album_artist="Artist", album="Album", year="2024",
+                        track_number=1, status=TrackStatus.PENDING.value,
+                        duration_ms=180_000, cover_art_source="none")
+        defaults.update(kw)
+        track = Track(**defaults)
+        session.add(track)
+        session.flush()
+        return track
+
+    def test_organise_upgrade_replaces_same_path_when_replace_owned(self, session, tmp_path):
+        from src.models import DownloadIntent
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(session, "spotify:track:b2_replace")
+        destination = org._build_path(track, ".mp3")
+        os.makedirs(os.path.dirname(destination))
+        Path(destination).write_bytes(b"old lossy upload")
+        track.file_path = destination
+        track.file_sha256 = hashlib.sha256(b"old lossy upload").hexdigest()
+        temp = tmp_path / "upgrade.mp3"
+        temp.write_bytes(b"better upgraded audio")
+
+        assert org.organise(str(temp), track, session, replace_owned=True) == destination
+
+        assert Path(destination).read_bytes() == b"better upgraded audio"
+        assert track.file_sha256 == hashlib.sha256(b"better upgraded audio").hexdigest()
+        assert track.file_size_bytes == len(b"better upgraded audio")
+        assert track.status == TrackStatus.DOWNLOADED.value
+        assert not temp.exists()
+        assert session.get(DownloadIntent, track.id) is None
+        assert not list(Path(destination).parent.glob("*.orphan-*"))
+
+    def test_organise_replace_owned_identical_bytes_reuses_existing(self, session, tmp_path):
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(session, "spotify:track:b2_same_bytes")
+        destination = org._build_path(track, ".mp3")
+        os.makedirs(os.path.dirname(destination))
+        Path(destination).write_bytes(b"identical")
+        track.file_path = destination
+        track.file_sha256 = hashlib.sha256(b"identical").hexdigest()
+        temp = tmp_path / "same.mp3"
+        temp.write_bytes(b"identical")
+
+        assert org.organise(str(temp), track, session, replace_owned=True) == destination
+        assert Path(destination).read_bytes() == b"identical"
+        assert track.status == TrackStatus.DOWNLOADED.value
+        assert not list(Path(destination).parent.glob("*.orphan-*"))
+
+    def test_organise_adopts_valid_unowned_file_at_destination(self, session, tmp_path):
+        from tests.audio_fixtures import write_mp3
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(session, "spotify:track:b2_adopt")
+        destination = Path(org._build_path(track, ".mp3"))
+        write_mp3(destination, seconds=181, title="Song", artist="Artist")
+        existing = destination.read_bytes()
+        temp = write_mp3(tmp_path / "fresh.mp3", seconds=180, title="Song", artist="Artist")
+
+        assert org.organise(str(temp), track, session) == str(destination)
+
+        assert destination.read_bytes() == existing
+        assert track.file_path == str(destination)
+        assert track.file_sha256 == hashlib.sha256(existing).hexdigest()
+        assert track.status == TrackStatus.DOWNLOADED.value
+        assert not list(destination.parent.glob("*.orphan-*"))
+
+    @pytest.mark.parametrize("kind", ["truncated_597kb", "wrong_artist", "wrong_duration"])
+    def test_organise_quarantines_truncated_597kb_or_mismatched_unowned_file(
+        self, session, tmp_path, kind,
+    ):
+        from tests.audio_fixtures import write_mp3
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(session, f"spotify:track:b2_quarantine_{kind}")
+        destination = Path(org._build_path(track, ".mp3"))
+        if kind == "truncated_597kb":
+            write_mp3(destination, seconds=180, title="Song", artist="Artist", max_bytes=597_000)
+        elif kind == "wrong_artist":
+            write_mp3(destination, seconds=180, title="Song", artist="Somebody Else")
+        else:
+            write_mp3(destination, seconds=240, title="Song", artist="Artist")
+        old = destination.read_bytes()
+        temp = write_mp3(tmp_path / "fresh.mp3", seconds=180, title="Song", artist="Artist")
+        fresh = temp.read_bytes()
+
+        assert org.organise(str(temp), track, session) == str(destination)
+
+        quarantined = list(destination.parent.glob("*.orphan-*"))
+        assert len(quarantined) == 1 and quarantined[0].read_bytes() == old
+        assert destination.read_bytes() == fresh
+
+    def test_replace_owned_never_adopts_unowned_file_over_fresh_upgrade(self, session, tmp_path):
+        from tests.audio_fixtures import write_mp3
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(session, "spotify:track:b2_no_adopt_on_upgrade")
+        destination = Path(org._build_path(track, ".mp3"))
+        write_mp3(destination, seconds=180, title="Song", artist="Artist")
+        temp = tmp_path / "upgrade.mp3"
+        temp.write_bytes(b"fresh upgrade payload")
+
+        assert org.organise(str(temp), track, session, replace_owned=True) == str(destination)
+        assert destination.read_bytes() == b"fresh upgrade payload"
+        assert len(list(destination.parent.glob("*.orphan-*"))) == 1
+
+
 class TestOrganise:
     def test_reuses_matching_file_already_owned_by_track(self, session, tmp_path):
         content = b"already organised audio"

@@ -779,7 +779,17 @@ class DownloadOrchestrator:
 
                     # ── Move file into media library (fatal: no file = no point) ─
                     try:
-                        final_path = self._organiser.organise(path, track, session)
+                        # B2: an upgrade_pass requeue still carries the old
+                        # file. Let the organiser replace it at the same path,
+                        # and drop it when the new file lands elsewhere (e.g.
+                        # .mp3 -> .flac) BEFORE the cutoff transcode, or the
+                        # transcode collides and writes "<name> (2).mp3".
+                        prior_file_path = track.file_path
+                        final_path = self._organiser.organise(
+                            path, track, session, replace_owned=bool(prior_file_path),
+                        )
+                        if prior_file_path and prior_file_path != final_path:
+                            self._remove_superseded_file(session, track, prior_file_path)
 
                         # §W3 T19/V10: downgrade to QUALITY_CUTOFF after the
                         # lossless source is safely filed. Non-fatal on failure.
@@ -2159,6 +2169,33 @@ class DownloadOrchestrator:
             logger.debug(
                 "could not record librespot timeout attempt for %d: %s", track_id, exc,
             )
+
+    def _remove_superseded_file(self, session: Session, track: Track, old_path: str) -> None:
+        """Delete *old_path* after an upgrade filed the track elsewhere.
+
+        Only removes a regular file inside the organiser's media root that no
+        other track row claims. Failures are logged, never raised: the new file
+        is already committed, so a leftover old file is cosmetic.
+        """
+        media_root = getattr(self._organiser, "_media_drive", None)
+        try:
+            if not isinstance(media_root, str) or not os.path.isfile(old_path):
+                return
+            root = os.path.realpath(media_root)
+            if os.path.commonpath([root, os.path.realpath(old_path)]) != root:
+                logger.warning("Not removing superseded file outside media root: %r", old_path)
+                return
+            other_owner = (
+                session.query(Track.id)
+                .filter(Track.file_path == old_path, Track.id != track.id)
+                .first()
+            )
+            if other_owner is not None:
+                return
+            os.remove(old_path)
+            logger.info("Removed superseded file %r for track %d", old_path, track.id)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not remove superseded file %r: %s", old_path, exc)
 
     # ── Give-up logic ──────────────────────────────────────────────────────────
 

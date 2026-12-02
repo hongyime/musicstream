@@ -444,7 +444,7 @@ class TestSoundCloudCandidateValidation:
         orch._tagger = MagicMock()
 
         # organise() must set track.status itself (FileOrganiser does this)
-        def _fake_organise(path, trk, sess):
+        def _fake_organise(path, trk, sess, **kwargs):
             trk.status = TS.DOWNLOADED.value
             return "/media/artist/album/track.flac"
 
@@ -470,6 +470,54 @@ class TestSoundCloudCandidateValidation:
             track_id=track.id, method="pipeline_pass", success=True,
         ).one()
         assert pass_row.error is None
+
+    def test_upgrade_pass_flac_to_mp3_cutoff_removes_old_mp3_without_collision_suffix(
+        self, session, tmp_path, monkeypatch,
+    ):
+        """B2: an upgrade_pass requeue that lands a FLAC must replace the old
+        lossy MP3 at the canonical name, not leave it and write '(2).mp3'."""
+        import hashlib
+        from src.core import config as ms_config
+        from src.ingestion.organiser import FileOrganiser
+        from src.services import transcode
+
+        monkeypatch.setattr(ms_config, "QUALITY_CUTOFF", "mp3_320")
+        monkeypatch.setattr(ms_config, "KEEP_FLAC_MASTER", False, raising=False)
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = _make_track(session, "spotify:track:b2_upgrade_flac")
+        track.album_artist, track.album, track.year, track.track_number = "Artist", "Album", "2024", 1
+        old_mp3 = Path(org._build_path(track, ".mp3"))
+        old_mp3.parent.mkdir(parents=True)
+        old_mp3.write_bytes(b"old 128k youtube rip")
+        track.file_path = str(old_mp3)
+        track.file_sha256 = hashlib.sha256(b"old 128k youtube rip").hexdigest()
+        track.format = "mp3"
+        track.download_method = "ytdlp_ytm"
+        session.commit()  # upgrade_pass left it pending with file_path intact
+
+        temp_flac = tmp_path / "temp" / "abc_spotiflac_qobuz.flac"
+        temp_flac.parent.mkdir()
+        temp_flac.write_bytes(b"lossless master")
+
+        def _fake_ffmpeg(cmd, **kwargs):
+            Path(cmd[-1]).write_bytes(b"fresh 320k transcode")
+            return MagicMock(returncode=0, stderr=b"")
+
+        monkeypatch.setattr(transcode.subprocess, "run", _fake_ffmpeg)
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+        orch._tagger = MagicMock()
+        orch._organiser = org
+        with patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value=str(temp_flac)):
+            assert orch.download_track(track, session) is True
+
+        assert track.file_path == str(old_mp3)
+        assert old_mp3.read_bytes() == b"fresh 320k transcode"
+        assert track.file_sha256 == hashlib.sha256(b"fresh 320k transcode").hexdigest()
+        assert sorted(p.name for p in old_mp3.parent.iterdir()) == ["01 - Download Test.mp3"]
 
     def test_status_set_to_failed_after_give_up(self, session):
         track = _make_track(session, "spotify:track:give_up_test")
@@ -994,7 +1042,7 @@ class TestFailureReasonAttribution:
         orch._tagger = MagicMock()
         orch._organiser = MagicMock()
 
-        def _fake_org(path, trk, sess):
+        def _fake_org(path, trk, sess, **kwargs):
             trk.status = TS.DOWNLOADED.value
             return "/media/a/b/c.mp3"
         orch._organiser.organise.side_effect = _fake_org
