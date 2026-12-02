@@ -28,11 +28,12 @@ import uuid
 import inspect
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional, cast
 
 import yt_dlp  # type: ignore[import-untyped]
 from yt_dlp.networking.impersonate import ImpersonateTarget
 from sqlalchemy import or_, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from src.exceptions import DownloadError, OrganiserError, TaggingError
@@ -194,7 +195,7 @@ _DEFAULT_TRANSIENT_RETRY_MAX_MINUTES = 1440
 
 def _yt_dlp_extractor_args() -> dict[str, dict[str, list[str]]]:
     """Shared YouTube extractor configuration, including the optional PO-token service."""
-    args: dict[str, dict[str, list[str] | str]] = {
+    args: dict[str, dict[str, list[str]]] = {
         # bgutil-ytdlp-pot-provider 2.x only supports WEBPO_CLIENTS; keep
         # YouTube player requests on clients for which it can mint PO tokens.
         "youtube": {"player_client": ["web", "mweb"]},
@@ -707,7 +708,7 @@ class DownloadOrchestrator:
                 daemon_run_id=getattr(self, "_daemon_run_id", None),
             )
         )
-        if result.rowcount == 0:
+        if cast(CursorResult, result).rowcount == 0:
             logger.debug(
                 "Track %d already claimed by another worker (status changed) — skipping",
                 track.id,
@@ -971,7 +972,7 @@ class DownloadOrchestrator:
                 # Iterate services manually to detect which one succeeds
                 for service in services:
                     try:
-                        kwargs = {
+                        kwargs: dict[str, Any] = {
                             "url": spotify_url,
                             "output_dir": out_dir,
                             "services": [service],
@@ -993,7 +994,8 @@ class DownloadOrchestrator:
                                         ext = os.path.splitext(fname)[1]
                                         labeled = os.path.join(TEMP_DIR, f"{uuid.uuid4().hex}_{service}{ext}")
                                         os.rename(found, labeled)
-                                        self._provider_limiter_instance().complete(permit, success=True)
+                                        if permit is not None:
+                                            self._provider_limiter_instance().complete(permit, success=True)
                                         permit = None
                                         return labeled
                     except Exception as exc:
@@ -1001,19 +1003,21 @@ class DownloadOrchestrator:
                         logger.debug("SpotiFLAC service=%s failed for track %d: %s", service, track.id, exc)
                         continue
 
-            self._provider_limiter_instance().complete(
-                permit, success=False,
-                failure_reason="provider_error" if had_provider_error else te.NO_CANDIDATES,
-            )
+            if permit is not None:
+                self._provider_limiter_instance().complete(
+                    permit, success=False,
+                    failure_reason="provider_error" if had_provider_error else te.NO_CANDIDATES,
+                )
             permit = None
             self._note_fail("provider_error" if had_provider_error else te.NO_CANDIDATES)
             return None
 
         except Exception as exc:
-            self._provider_limiter_instance().complete(
-                permit, success=False, failure_reason=classify_provider_failure(exc),
-                retry_after_s=extract_retry_after(exc),
-            )
+            if permit is not None:
+                self._provider_limiter_instance().complete(
+                    permit, success=False, failure_reason=classify_provider_failure(exc),
+                    retry_after_s=extract_retry_after(exc),
+                )
             permit = None
             logger.debug("SpotiFLAC failed for track %d: %s", track.id, exc)
             self._note_fail(classify_provider_failure(exc))
@@ -1109,6 +1113,8 @@ class DownloadOrchestrator:
             with _LIBRESPOT_SEMAPHORE:
                 session = _get_librespot_session()
                 _librespot_auth_ok = True
+                if _TrackId is None or _VorbisQuality is None or _AudioQuality is None:
+                    raise RuntimeError("librespot classes unavailable after session init")
 
                 track_id = _TrackId.from_uri(track.spotify_uri)
                 stream = session.content_feeder().load(
@@ -1691,6 +1697,7 @@ class DownloadOrchestrator:
                         _shutil.rmtree(out_dir, ignore_errors=True)
                     except Exception:  # noqa: BLE001
                         pass
+        return None
 
     # ── Tier 4: yt-dlp YouTube direct search ─────────────────────────────────
 
@@ -2158,7 +2165,7 @@ class DownloadOrchestrator:
     def _should_give_up(self, session: Session, track_id: int) -> bool:
         """Return True after the configured number of complete content-miss passes."""
         track = session.get(Track, track_id)
-        return bool(track) and (track.content_failure_passes or 0) >= _content_failure_threshold()
+        return track is not None and (track.content_failure_passes or 0) >= _content_failure_threshold()
 
     # ── Internal helpers ───────────────────────────────────────────────────────
 
@@ -2347,7 +2354,7 @@ class DownloadOrchestrator:
     def _release_cookie_snapshot(self, path: Optional[str]) -> None:
         if not path:
             return
-        files = getattr(self, "_tmp_cookie_files", set())
+        files: set[str] = getattr(self, "_tmp_cookie_files", set())
         lock = getattr(self, "_cookie_snapshot_lock", None)
         if lock is None:
             lock = self._cookie_snapshot_lock = threading.Lock()
@@ -2445,75 +2452,3 @@ class DownloadOrchestrator:
             "geographic restriction",
             "not available in your country",
         ))
-
-    def download_batch_spotdl(self, session, tracks: list[Track]) -> None:
-        """T9: spotdl batch PoC (CLI array mode)
-        Downloads a batch of tracks using spotdl's multi-URL support.
-        Maps files back to tracks using {track_id}.{ext} as output template to satisfy V5.
-        """
-        if not tracks:
-            return
-            
-        import subprocess
-        import shutil
-        import uuid
-        from src.models import TrackStatus
-        
-        spotdl_path = shutil.which("spotdl")
-        if not spotdl_path:
-            logger.warning("spotdl CLI not found; skipping batch PoC.")
-            return
-            
-        batch_id = uuid.uuid4().hex[:8]
-        out_dir = os.path.join(TEMP_DIR, f"spotdl_batch_{batch_id}")
-        os.makedirs(out_dir, exist_ok=True)
-        
-        uris = [t.spotify_uri for t in tracks if t.spotify_uri]
-        if not uris:
-            return
-            
-        cmd = [spotdl_path] + uris + [
-            "--output-format", "mp3",
-            "--output", out_dir,
-            "-p", "{track_id}.{ext}"
-        ]
-        
-        logger.info("Starting spotdl batch download for %d tracks", len(uris))
-        
-        try:
-            client_id = os.environ.get("SPOTIFY_CLIENT_ID", "")
-            client_secret = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
-            spotdl_env = {**os.environ,
-                          "SPOTIPY_CLIENT_ID": client_id,
-                          "SPOTIPY_CLIENT_SECRET": client_secret}
-                          
-            subprocess.run(cmd, env=spotdl_env, check=False)
-            
-            for track in tracks:
-                if not track.spotify_uri:
-                    continue
-                track_id = track.spotify_uri.split(":")[-1]
-                expected_file = os.path.join(out_dir, f"{track_id}.mp3")
-                
-                if os.path.exists(expected_file):
-                    logger.info("Batch spotdl downloaded track %d", track.id)
-                    try:
-                        self._tagger.tag_file(expected_file, track)
-                        final_path = self._organiser.organise(expected_file, track)
-                        
-                        track.file_path = final_path
-                        track.status = TrackStatus.DOWNLOADED.value
-                        track.download_method = "spotdl_batch"
-                        session.commit()
-                    except Exception as e:
-                        logger.error("Error organizing batch track %d: %s", track.id, e)
-                else:
-                    logger.warning("Batch spotdl missing file for track %d", track.id)
-                    
-        except Exception as e:
-            logger.error("Batch spotdl PoC error: %s", e)
-        finally:
-            try:
-                shutil.rmtree(out_dir, ignore_errors=True)
-            except Exception:
-                pass

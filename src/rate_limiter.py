@@ -324,9 +324,12 @@ def extract_retry_after(exc: BaseException | Any, cap_s: Optional[float] = None)
     for candidate in candidates:
         if candidate is None:
             continue
-        source = getattr(candidate, "headers", candidate)
+        source: Any = getattr(candidate, "headers", candidate)
+        getter = getattr(source, "get", None)
+        if not callable(getter):
+            continue
         try:
-            value = source.get("Retry-After") or source.get("retry-after")
+            value = getter("Retry-After") or getter("retry-after")
         except (AttributeError, TypeError):
             value = None
         if value is None:

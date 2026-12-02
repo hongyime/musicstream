@@ -635,7 +635,7 @@ def _read_health_snapshots(limit: int = 50) -> list[dict[str, Any]]:
     snapshot_path, _ = _health_snapshot_paths()
     if not snapshot_path.exists():
         return []
-    rows = deque(maxlen=max(1, min(limit, 500)))
+    rows: deque[str] = deque(maxlen=max(1, min(limit, 500)))
     with snapshot_path.open(encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -685,9 +685,9 @@ def _build_deep_health_payload() -> dict[str, Any]:
     max_age = _int_env("DEEP_HEALTH_MAX_RUN_AGE_S", 26 * 3600, minimum=60)
     run_age_s = None
     run_fresh = False
-    if last_started is not None:
-        last_started = _as_utc(last_started)
-        run_age_s = (datetime.now(timezone.utc) - last_started).total_seconds()
+    last_started_utc = _as_utc(last_started)
+    if last_started_utc is not None:
+        run_age_s = (datetime.now(timezone.utc) - last_started_utc).total_seconds()
         run_fresh = run_age_s <= max_age
     if db_ok and not run_fresh:
         reasons.append("last-run-stale")
@@ -730,7 +730,7 @@ def _build_deep_health_payload() -> dict[str, Any]:
         "status": "degraded" if degraded else "ok",
         "db": db_ok,
         "scheduler_running": sched_ok,
-        "last_run_started_at": last_started.isoformat() if last_started else None,
+        "last_run_started_at": last_started_utc.isoformat() if last_started_utc else None,
         "last_run_age_seconds": int(run_age_s) if run_age_s is not None else None,
         "last_run_fresh": run_fresh,
         "download_liveness": download_liveness,
@@ -841,7 +841,15 @@ def _tracemalloc_dump() -> None:
             stats = snap.statistics("lineno")
             del snap
             top = [stat for stat in stats if stat.traceback[0].filename not in excluded][:15]
-        entry = {
+        top_entries: list[dict[str, Any]] = [
+            {
+                "size_mib": round(s.size / 1024 / 1024, 3),
+                "count": s.count,
+                "loc": str(s.traceback[0]),
+            }
+            for s in top
+        ]
+        entry: dict[str, Any] = {
             "ts": sampled_at,
             "pid": os.getpid(),
             "uptime_s": sampled_uptime,
@@ -851,14 +859,7 @@ def _tracemalloc_dump() -> None:
             "traced_peak_mib": round(traced_peak / 1024 / 1024, 1) if traced_peak is not None else None,
             "tracer_mib": round(tracer / 1024 / 1024, 1) if tracer is not None else None,
             "duration_ms": round((time.monotonic() - started) * 1000, 1),
-            "top": [
-                {
-                    "size_mib": round(s.size / 1024 / 1024, 3),
-                    "count": s.count,
-                    "loc": str(s.traceback[0]),
-                }
-                for s in top
-            ],
+            "top": top_entries,
         }
         dump_path = Path(LOG_DIR / "tracemalloc.jsonl")
         dump_path.parent.mkdir(parents=True, exist_ok=True)
@@ -871,8 +872,8 @@ def _tracemalloc_dump() -> None:
             entry["traced_mib"],
             entry["tracer_mib"],
             entry["duration_ms"],
-            entry["top"][0]["loc"] if entry["top"] else "n/a",
-            entry["top"][0]["size_mib"] if entry["top"] else 0.0,
+            top_entries[0]["loc"] if top_entries else "n/a",
+            top_entries[0]["size_mib"] if top_entries else 0.0,
         )
     except Exception as exc:  # noqa: BLE001 — instrumentation must never crash the daemon
         logger.warning("tracemalloc dump failed: %s", exc)
@@ -1505,7 +1506,7 @@ async def spotify_login_post(request: Request):
     return await spotify_login(request)
 
 @app.get("/auth/spotify/callback")
-async def spotify_callback(code: str = None, error: str = None):
+async def spotify_callback(code: Optional[str] = None, error: Optional[str] = None):
     import urllib.parse as _up
     if error:
         logger.error("Spotify callback returned error: %s", error)

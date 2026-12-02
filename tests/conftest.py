@@ -3,18 +3,30 @@ pytest conftest.py - Shared test fixtures and configuration.
 
 Provides centralized database fixtures with proper isolation.
 """
+import logging
 import os
+import shutil
+import tempfile
 import pytest
 from pathlib import Path
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.pool import StaticPool
+# ── Log isolation (P1) ─────────────────────────────────────────────────────────
+# Must run BEFORE any `src.*` import: src.core.config reads LOG_DIR at import
+# time and src.daemon attaches rotating file handlers at import time. Without
+# this, pytest appends test warnings/errors to the production logs/errors.log
+# (bind-mounted into the live daemon). Always override — never inherit an
+# operator's LOG_DIR into a test run.
+_PYTEST_LOG_DIR = tempfile.mkdtemp(prefix="musicstream-pytest-logs-")
+os.environ["LOG_DIR"] = _PYTEST_LOG_DIR
 
-import sys
+from sqlalchemy import create_engine  # noqa: E402
+from sqlalchemy.orm import sessionmaker, Session  # noqa: E402
+from sqlalchemy.pool import StaticPool  # noqa: E402
+
+import sys  # noqa: E402
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.models import Base, Track, Source, DownloadAttempt
+from src.models import Base, Track, Source, DownloadAttempt  # noqa: E402 — must follow the LOG_DIR override
 
 # ── Collection exclusions (P2-10) ──────────────────────────────────────
 # ── Hypothesis stability ──────────────────────────────────────────────────────
@@ -76,6 +88,37 @@ def session(engine) -> Session:
     test_session.close()
     transaction.rollback()
     connection.close()
+
+
+@pytest.fixture
+def query_counter():
+    """Count SQL statements (P2). Usage::
+
+        with query_counter(engine) as queries:
+            ...
+        assert sum("FROM tracks" in q for q in queries) <= 2
+
+    Records every statement executed on ``engine`` (or a Connection's engine)
+    while the context is open; the listener is always removed on exit.
+    """
+    from contextlib import contextmanager
+    from sqlalchemy import event
+
+    @contextmanager
+    def _counter(bind):
+        target = getattr(bind, "engine", bind)
+        queries: list[str] = []
+
+        def _before(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        event.listen(target, "before_cursor_execute", _before)
+        try:
+            yield queries
+        finally:
+            event.remove(target, "before_cursor_execute", _before)
+
+    return _counter
 
 
 # ── Test Data Factory Functions ──────────────────────────────────────────────────
@@ -170,6 +213,23 @@ def temp_db_path(tmp_path):
     Create a temporary file path for tests that need file-based databases.
     """
     return tmp_path / "test.db"
+
+
+# ── Process-wide singleton reset ─────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def reset_rate_limiter_singletons():
+    """Drop module-level limiter singletons around every test so circuit-breaker
+    / backoff state tripped by one test never leaks into another."""
+    from src import rate_limiter
+
+    names = [n for n in ("_adaptive_provider_limiter", "_shared_rate_limiter")
+             if hasattr(rate_limiter, n)]
+    for n in names:
+        setattr(rate_limiter, n, None)
+    yield
+    for n in names:
+        setattr(rate_limiter, n, None)
 
 
 # ── Environment Variable Management ────────────────────────────────────────────
@@ -269,3 +329,13 @@ def pytest_configure(config):
         "markers",
         "requires_db: marks tests that require database"
     )
+
+
+def pytest_unconfigure(config):
+    """Close file handlers pointing at the temp LOG_DIR, then remove it."""
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        if str(getattr(h, "baseFilename", "")).startswith(_PYTEST_LOG_DIR):
+            h.close()
+            root.removeHandler(h)
+    shutil.rmtree(_PYTEST_LOG_DIR, ignore_errors=True)

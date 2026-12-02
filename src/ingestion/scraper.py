@@ -227,7 +227,9 @@ class SpotifyScraper:
             logger.info("Found %d followed artists.", len(artists))
             for artist in artists:
                 artist_id = artist.get("id")
-                artist_name = artist.get("name", artist_id)
+                if not artist_id:
+                    continue
+                artist_name = artist.get("name") or artist_id
                 artist_source = self._get_or_create_source(
                     session,
                     spotify_id=f"artist_{artist_id}",
@@ -278,7 +280,7 @@ class SpotifyScraper:
         new_count = 0
 
         # ── Playlists ──────────────────────────────────────────────────────────
-        playlist_sources = [
+        playlist_sources: list[dict[str, Any]] = [
             {
                 "id": source.id,
                 "spotify_id": source.spotify_id,
@@ -393,8 +395,10 @@ class SpotifyScraper:
                 source_type=SourceType.LIKED.value,
             )
         else:
-            liked_source = session.get(Source, liked_source_id)
-            if liked_source is None:
+            existing_liked = session.get(Source, liked_source_id)
+            if existing_liked is not None:
+                liked_source = existing_liked
+            else:
                 liked_source = self._get_or_create_source(
                     session,
                     spotify_id=_LIKED_SONGS_ID,

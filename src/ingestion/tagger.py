@@ -173,7 +173,7 @@ def _ssrf_safe(url: str) -> bool:
     except socket.gaierror:
         return False
     for info in infos:
-        ip = info[4][0]
+        ip = str(info[4][0])
         if not _ip_is_safe(ip):
             return False
     return True
@@ -1095,15 +1095,15 @@ class MetadataTagger:
                 tags["artist"] = str(audio["TPE1"]) if "TPE1" in audio else None
                 tags["album"]  = str(audio["TALB"]) if "TALB" in audio else None
             elif ext == ".flac":
-                audio = FLAC(file_path)
-                tags["title"]  = audio.get("title",  [None])[0]
-                tags["artist"] = audio.get("artist", [None])[0]
-                tags["album"]  = audio.get("album",  [None])[0]
+                flac_audio = FLAC(file_path)
+                tags["title"]  = flac_audio.get("title",  [None])[0]
+                tags["artist"] = flac_audio.get("artist", [None])[0]
+                tags["album"]  = flac_audio.get("album",  [None])[0]
             elif ext in (".m4a", ".mp4", ".aac"):
-                audio = MP4(file_path)
-                tags["title"]  = (audio.get("\xa9nam") or [None])[0]
-                tags["artist"] = (audio.get("\xa9ART") or [None])[0]
-                tags["album"]  = (audio.get("\xa9alb") or [None])[0]
+                mp4_audio = MP4(file_path)
+                tags["title"]  = (mp4_audio.get("\xa9nam") or [None])[0]
+                tags["artist"] = (mp4_audio.get("\xa9ART") or [None])[0]
+                tags["album"]  = (mp4_audio.get("\xa9alb") or [None])[0]
         except Exception as exc:
             logger.debug("Could not read embedded tags from %r: %s", file_path, exc)
         return tags

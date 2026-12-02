@@ -381,6 +381,16 @@ def reconcile_download_intents() -> int:
     with get_session() as session:
         for intent in session.query(DownloadIntent).all():
             track = session.get(Track, intent.track_id)
+            if track is None:
+                # Ownerless intent: nothing to finalize or requeue. Leave any
+                # candidate files where they are (never delete them) and drop
+                # the intent so later intents still reconcile.
+                logger.warning(
+                    "Dropping download intent for missing track %s (target %s)",
+                    intent.track_id, intent.target_path,
+                )
+                session.delete(intent)
+                continue
             candidate = Path(intent.target_path)
             if candidate.is_file() and compute_sha256(str(candidate)) == intent.expected_sha256:
                 track.file_path = intent.target_path
@@ -970,7 +980,7 @@ def cleanup_invalid_tracks(*, dry_run: bool = True) -> dict[str, Any]:
                 result["deleted"] += 1
                 continue
             try:
-                if managed_file:
+                if managed_file and path:
                     Path(path).unlink()
                 session.delete(track)
                 result["deleted"] += 1

@@ -1,3 +1,24 @@
 [tool.mutmut]
 paths_to_mutate = ["src/ingestion/organiser.py", "src/discovery/m3u_export.py"]
 tests_dir = ["tests/"]
+
+[tool.mypy]
+python_version = "3.14"
+
+# Third-party packages without stubs / py.typed. Scoped per-module so a typo'd
+# first-party import is still reported.
+[[tool.mypy.overrides]]
+module = [
+    "spotipy",
+    "spotipy.*",
+    "acoustid",
+    "SpotiFLAC",
+    "SpotiFLAC.*",
+    "librespot",
+    "librespot.*",
+    "apscheduler",
+    "apscheduler.*",
+    "yt_dlp",
+    "yt_dlp.*",
+]
+ignore_missing_imports = true

@@ -4,7 +4,9 @@ from pathlib import Path
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
-LOG_DIR = BASE_DIR / "logs"
+# LOG_DIR is overridable so pytest (tests/conftest.py) and ad-hoc tools never
+# append to the production logs/ directory, which the daemon bind-mounts.
+LOG_DIR = Path(os.environ.get("LOG_DIR") or (BASE_DIR / "logs"))
 BACKUP_DIR = BASE_DIR / "backups"
 MEDIA_DIR = Path(os.environ.get("MEDIA_DIR", "/media"))
 

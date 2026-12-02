@@ -356,3 +356,49 @@ def test_download_attempt_pruning_preserves_aggregates_and_pass_state(session, m
     }
     # Auto-block streak state is on tracks and stays independent of pruned rows.
     assert session.get(Track, track.id).consecutive_failed_passes == 4
+
+
+# ── C1: reconcile_download_intents must not crash on an orphaned intent ──────
+def test_reconcile_download_intents_skips_missing_track(tmp_path, monkeypatch):
+    """An intent whose Track row is gone (SQLite has no FK cascade; manual DB
+    surgery on Postgres) must be dropped cleanly instead of raising
+    AttributeError and aborting reconciliation of every later intent."""
+    import hashlib
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    import src.db
+    from src.models import Base, DownloadIntent
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'orphan_intent.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(engine, expire_on_commit=False)
+    candidate = tmp_path / "orphan.mp3"
+    candidate.write_bytes(b"orphan audio")
+    payload = b"good audio"
+    good_target = tmp_path / "good.mp3"
+    good_target.write_bytes(payload)
+    with factory() as db:
+        live = Track(spotify_uri="spotify:track:live", title="Live", artist="A")
+        db.add(live)
+        db.flush()
+        db.add(DownloadIntent(track_id=999_999, staged_path=str(tmp_path / "s.mp3"),
+                              target_path=str(candidate), expected_sha256="0" * 64, format="mp3"))
+        db.add(DownloadIntent(track_id=live.id, staged_path=str(tmp_path / "s2.mp3"),
+                              target_path=str(good_target),
+                              expected_sha256=hashlib.sha256(payload).hexdigest(), format="mp3"))
+        db.commit()
+
+    @contextmanager
+    def test_session():
+        with factory() as db:
+            yield db
+            db.commit()
+
+    monkeypatch.setattr(src.db, "get_session", test_session)
+    assert tasks.reconcile_download_intents() == 1
+    with factory() as db:
+        assert db.query(DownloadIntent).count() == 0
+        assert db.query(Track).one().status == TrackStatus.DOWNLOADED.value
+    # The ownerless candidate is left untouched (never deleted or quarantined).
+    assert candidate.read_bytes() == b"orphan audio"
+    engine.dispose()

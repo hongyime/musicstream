@@ -1,4 +1,12 @@
 # STATE
+## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
+- Order: Phase 0 P1→P2→P3, Phase 1 B2→C1→A1→C2, Phase 2 B1→B3→A2→C3→D→E, Phase 3 F1→F2→A3 (spikes read-only; no compose/systemd/prod container changes without user approval).
+- [x] P1: `LOG_DIR` env override in `src/core/config.py`; `tests/conftest.py` sets a temp `LOG_DIR` before any `src` import, cleans it in `pytest_unconfigure`; autouse fixture resets `rate_limiter` singletons. Eval: prod `logs/errors.log` `%Y %s` identical across full pytest (was +135 KB per run). Tests: `tests/test_test_isolation.py`.
+- [x] P2: `query_counter` fixture in `tests/conftest.py` (before_cursor_execute listener, removed on exit).
+- [x] P3: `mypy src` 67 errors → 0 (third-party overrides in `pyproject.toml`; real fixes: tasks.py orphan-intent None guard w/ regression test, SpotiFLAC permit Optional, librespot class narrowing, scraper artist_id None skip, daemon tracemalloc/health typing). Deleted dead+broken `download_batch_spotdl` (0 callers; missing session args). CI mypy job now blocking. OpenAPI snapshot: spotify callback `code`/`error` now nullable.
+- Gates after Phase 0: ruff clean, mypy 0, pytest 458 passed/7 skipped, frontend lint+test+build clean.
+- Next: Phase 1 B2.
+
 ## Checklist completed (2026-11-30)
 - [x] Critical: `.github/workflows/docker-publish.yml` `aquasecurity/trivy-action` 0.28.0 -> 0.35.0 (advisory patched version).
 - [x] Frontend `npm audit fix` -> 0 vulnerabilities (vite 8.4.0 etc.); Python `yt-dlp[default]` pin 2026.7.4 -> 2026.11.23 (matches live image). `npm run lint`, `npm run build`, `npm audit` clean.

@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from websockets.sync.client import connect
+from websockets.typing import Origin
 
 
 _DOMAINS = ("youtube.com", "google.com")
@@ -35,7 +36,7 @@ def _cdp_websocket_url(cdp_url: str) -> str:
 def _youtube_cookies(cdp_url: str) -> list[dict]:
     websocket_url = _cdp_websocket_url(cdp_url)
     parsed = urlparse(cdp_url)
-    origin = f"{parsed.scheme}://{parsed.netloc}"
+    origin = Origin(f"{parsed.scheme}://{parsed.netloc}")
     with connect(websocket_url, origin=origin, open_timeout=10, close_timeout=5) as socket:
         socket.send(json.dumps({"id": 1, "method": "Storage.getCookies"}))
         while True:

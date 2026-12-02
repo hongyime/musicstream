@@ -1399,8 +1399,15 @@
               'name': 'code',
               'required': False,
               'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
                 'title': 'Code',
-                'type': 'string',
               }),
             }),
             dict({
@@ -1408,8 +1415,15 @@
               'name': 'error',
               'required': False,
               'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
                 'title': 'Error',
-                'type': 'string',
               }),
             }),
           ]),

@@ -465,7 +465,7 @@ class DiscoverWeekly:
         creator = entry.get("creator") or ""
 
         ext = entry.get("extension") or {}
-        lb_ext = next(
+        lb_ext: dict[str, Any] = next(
             (v for k, v in ext.items() if "listenbrainz" in k.lower()), {}
         )
         artists = lb_ext.get("artists") or []
