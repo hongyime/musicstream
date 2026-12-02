@@ -286,7 +286,7 @@ and let boot recovery reset in-flight rows before workers start.
 ## 6. Backups
 
 ```bash
-ls -lt backups/*.sql                                    # newest first; at most two retained, pg_dump'd daily at 05:00 + on boot
+ls -lt backups/*.sql.gz backups/*.sql                  # newest first; at most two retained, pg_dump'd (gzip) daily at 05:00 + on boot
 bash scripts/verify_backup_restore.sh                   # scratch-restore check: expected tables and nonempty tracks (run monthly)
 ```
 > The daemon's `pg_dump` is v17 while the server is v16, so dumps carry cosmetic v17
@@ -296,7 +296,7 @@ bash scripts/verify_backup_restore.sh                   # scratch-restore check:
 
 Manual restore to a fresh server:
 ```bash
-psql -U musicstream -d musicstream < backups/musicstream_<TS>.sql   # ignore the 2 cosmetic warnings
+gzip -dc backups/musicstream_<TS>.sql.gz | psql -U musicstream -d musicstream   # legacy: psql ... < backups/musicstream_<TS>.sql
 ```
 
 ---
@@ -308,7 +308,8 @@ psql -U musicstream -d musicstream < backups/musicstream_<TS>.sql   # ignore the
 12:00, 16:00, 20:00) · `stale_download_requeue` every 15min · `lb_discovery` daily 04:00 ·
 `integrity_check` Wed/Sun 05:00 · `db_backup` daily 05:00 · `backup_restore_verify` monthly on
 day 1 at 06:00 · `download_attempt_prune` daily 05:30 · `token_probe` hourly · `upgrade_pass`
-Sat 02:00 · `discover_weekly` Mon 06:00 · `ytdlp_update` daily 07:00 · `tracemalloc_dump` hourly.
+Sat 02:00 · `discover_weekly` Mon 06:00 · `ytdlp_update` daily 07:00 (PyPI drift check only — logs a
+warning to bump the `requirements.txt` pin and rebuild; it no longer pip-installs) · `tracemalloc_dump` hourly.
 `orphan_file_inventory` runs every `ORPHAN_INVENTORY_INTERVAL_DAYS` days (default 7); set the
 environment variable to another positive number to change the interval. All interval jobs use
 APScheduler intervals from scheduler startup. Cron jobs use Asia/Singapore time. `misfire_grace_time=3600`

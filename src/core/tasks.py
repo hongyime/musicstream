@@ -165,8 +165,16 @@ def integrity_check() -> None:
         from src.db import get_session
         from src.integrity.checker import IntegrityChecker
         checker = IntegrityChecker()
+        # Optional bound per run (resumes stalest-first next time); unset or
+        # invalid = check everything, as before.
+        try:
+            max_tracks: Optional[int] = int(os.environ.get("INTEGRITY_MAX_TRACKS", ""))
+        except ValueError:
+            max_tracks = None
+        if max_tracks is not None and max_tracks <= 0:
+            max_tracks = None
         with get_session() as session:
-            result = checker.run(session)
+            result = checker.run(session, max_tracks=max_tracks)
         logger.info(
             "Integrity check complete: total=%d ok=%d missing=%d corrupt=%d",
             result.total_checked, result.ok, result.missing, result.corrupt,
@@ -1184,7 +1192,7 @@ def _db_backup_locked() -> Optional[str]:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
     unique_id = uuid.uuid4().hex[:8]
-    backup_path = BACKUP_DIR / f"musicstream_{timestamp}_{unique_id}.sql"
+    backup_path = BACKUP_DIR / f"musicstream_{timestamp}_{unique_id}.sql.gz"
     temp_path = BACKUP_DIR / f".{backup_path.name}.tmp"
 
     database_url = os.environ.get("DATABASE_URL", "")
@@ -1198,7 +1206,9 @@ def _db_backup_locked() -> Optional[str]:
     _pg_cmd = [
         "pg_dump", "-h", _u.hostname or "localhost", "-p", str(_u.port or 5432),
         "-U", _u.username or "musicstream", "-d", _u.path.lstrip("/"),
-        "--no-password", "--file", str(temp_path),
+        # Plain SQL, gzip-compressed by pg_dump itself (client >= 16):
+        # ~5x smaller than the raw dumps and restorable with a streamed gunzip.
+        "--no-password", "--compress=gzip:6", "--file", str(temp_path),
     ]
 
     logger.info("Running pg_dump → %s", backup_path)
@@ -1209,6 +1219,9 @@ def _db_backup_locked() -> Optional[str]:
             return None
         if not temp_path.is_file() or temp_path.stat().st_size <= 0:
             logger.error("pg_dump reported success but produced no usable dump at %s", temp_path)
+            return None
+        if not _gzip_intact(temp_path):
+            logger.error("pg_dump output at %s is not a complete gzip stream", temp_path)
             return None
         os.replace(temp_path, backup_path)
     except Exception as exc:
@@ -1223,17 +1236,39 @@ def _db_backup_locked() -> Optional[str]:
     _prune_backups()
     return str(backup_path)
 
+def _gzip_intact(path: Path) -> bool:
+    """Equivalent of ``gzip -t``: decompress to EOF without keeping the data."""
+    import gzip
+    import zlib
+
+    try:
+        with gzip.open(path, "rb") as fh:
+            while fh.read(1024 * 1024):
+                pass
+        return True
+    except (OSError, EOFError, zlib.error):
+        return False
+
+
+def _backup_files() -> list[Path]:
+    """Published dumps, newest first: gzip ``.sql.gz`` and legacy ``.sql``."""
+    return sorted(
+        (
+            f for f in BACKUP_DIR.glob("musicstream_*")
+            if f.is_file() and f.name.endswith((".sql", ".sql.gz"))
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+
+
 def _prune_backups() -> None:
     cutoff = time.time() - BACKUP_RETENTION_DAYS * 24 * 60 * 60
     keep_limit = max(1, int(globals().get("BACKUP_KEEP_COUNT", BACKUP_KEEP_COUNT)))
     try:
-        backups = sorted(
-            [f for f in BACKUP_DIR.glob("musicstream_*.sql") if f.is_file()],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        backups = _backup_files()
         verified = sorted(
-            (p for p in BACKUP_DIR.glob("musicstream_*.sql.verified") if p.is_file()),
+            (p for p in BACKUP_DIR.glob("musicstream_*.verified") if p.is_file()),
             key=lambda p: p.stat().st_mtime, reverse=True,
         )
         protected = {backups[0]} if backups else set()
@@ -1321,6 +1356,45 @@ _EXPECTED_RESTORE_TABLES = (
 )
 
 
+def _stream_sql_into_psql(
+    dump: Path, command: list[str], env: dict[str, str], timeout: float = 1800,
+) -> tuple[int, str]:
+    """Feed *dump* (``.sql.gz`` decompressed on the fly, or legacy ``.sql``)
+    into psql's stdin in 1 MiB chunks. Never loads the dump into memory and
+    never hands psql raw gzip bytes. stdout is discarded and stderr goes to a
+    temp file so a chatty restore cannot fill a pipe and deadlock. A timer
+    kills psql after *timeout* seconds.
+    """
+    import gzip
+    import shutil
+    import tempfile
+
+    opener: Callable[..., Any] = gzip.open if dump.name.endswith(".gz") else open
+    with tempfile.TemporaryFile() as err, opener(dump, "rb") as src:
+        proc = subprocess.Popen(
+            command, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=err,
+        )
+        watchdog = threading.Timer(timeout, proc.kill)
+        watchdog.start()
+        try:
+            assert proc.stdin is not None
+            try:
+                shutil.copyfileobj(src, proc.stdin, 1024 * 1024)
+            except BrokenPipeError:
+                pass  # psql stopped reading (ON_ERROR_STOP); rc + stderr explain why
+            finally:
+                try:
+                    proc.stdin.close()
+                except BrokenPipeError:
+                    pass
+            returncode = proc.wait()
+        finally:
+            watchdog.cancel()
+        err.seek(0)
+        return returncode, err.read().decode("utf-8", "replace")
+
+
 def verify_backup_restore() -> bool:
     """Check basic restoreability: expected tables and a nonempty tracks table."""
     if not _BACKUP_VERIFY_LOCK.acquire(blocking=False):
@@ -1330,11 +1404,11 @@ def verify_backup_restore() -> bool:
     scratch_db = f"musicstream_restore_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     created = False
     try:
-        backups = list(BACKUP_DIR.glob("musicstream_*.sql"))
+        backups = _backup_files()
         if not backups:
             logger.error("Backup restore verification failed: no SQL backups found in %s", BACKUP_DIR)
             return False
-        latest = max(backups, key=lambda path: path.stat().st_mtime)
+        latest = backups[0]
         database_url = os.environ.get("DATABASE_URL", "")
         if not database_url:
             logger.error("DATABASE_URL not set; cannot verify backup restore")
@@ -1361,17 +1435,17 @@ def verify_backup_restore() -> bool:
             return False
         created = True
 
-        with latest.open("r", encoding="utf-8") as dump:
-            restore = subprocess.run(
-                [
-                    "psql", "-h", parsed.hostname or "localhost", "-p", str(parsed.port or 5432),
-                    "-U", parsed.username or "musicstream", "-d", scratch_db, "--no-password",
-                    "--set", "ON_ERROR_STOP=1",
-                ],
-                env=pg_env, stdin=dump, capture_output=True, text=True, timeout=1800,
-            )
-        if restore.returncode != 0:
-            logger.error("Backup restore failed on SQL error: %s", restore.stderr[-1500:])
+        restore_rc, restore_err = _stream_sql_into_psql(
+            latest,
+            [
+                "psql", "-q", "-h", parsed.hostname or "localhost", "-p", str(parsed.port or 5432),
+                "-U", parsed.username or "musicstream", "-d", scratch_db, "--no-password",
+                "--set", "ON_ERROR_STOP=1",
+            ],
+            pg_env,
+        )
+        if restore_rc != 0:
+            logger.error("Backup restore failed on SQL error: %s", restore_err[-1500:])
             return False
 
         table_query = (
@@ -1535,30 +1609,41 @@ def discover_weekly_task() -> None:
         logger.error("Discover-weekly task failed: %s", exc, exc_info=True)
 
 
-def update_ytdlp() -> None:
-    """Daily self-heal: yt-dlp breaks against YouTube changes every few weeks.
+def update_ytdlp() -> Optional[dict[str, Any]]:
+    """Daily yt-dlp drift check against PyPI (no in-place upgrade).
 
-    Stale scrapers took Tier 2/4 to 100% failure once already (2026-08-25).
-    The downloader shells out to the yt-dlp CLI, so an on-disk upgrade takes
-    effect on the next subprocess call — no restart needed. Runs as root in
-    the container, so the system site-packages copy is updated in place.
+    yt-dlp breaks against YouTube changes every few weeks (Tier 2/4 went to
+    100% failure once, 2026-08-25). The old job ran ``pip install --upgrade``
+    inside the container, which could never help: the downloader imports
+    ``yt_dlp`` in-process (a new on-disk copy is ignored until restart), the
+    container runs as non-root, and the image is rebuilt from the
+    requirements.txt pin anyway. Instead, report drift loudly so the operator
+    bumps the pin and rebuilds.
+
+    Returns ``{"installed", "latest", "drift"}``, or None if PyPI is unreachable.
     """
-    import subprocess
+    import requests
+    import yt_dlp.version
 
+    installed = str(yt_dlp.version.__version__)
     try:
-        proc = subprocess.run(
-            ["pip", "install", "--quiet", "--upgrade", "yt-dlp"],
-            capture_output=True, timeout=600,
+        resp = requests.get("https://pypi.org/pypi/yt-dlp/json", timeout=10)
+        resp.raise_for_status()
+        latest = str(resp.json()["info"]["version"])
+    except Exception as exc:  # noqa: BLE001 — advisory check; never fatal
+        logger.info("[YTDLP] PyPI version check skipped: %s", exc)
+        return None
+
+    drift = latest != installed
+    if drift:
+        logger.warning(
+            "[YTDLP] installed %s but PyPI has %s — bump yt-dlp in requirements.txt "
+            "and rebuild the daemon image",
+            installed, latest,
         )
-        if proc.returncode == 0:
-            logger.info("[YTDLP] auto-update OK")
-        else:
-            logger.warning(
-                "[YTDLP] auto-update failed rc=%d: %s",
-                proc.returncode, (proc.stderr or b"")[-200:],
-            )
-    except Exception as exc:
-        logger.warning("[YTDLP] auto-update error: %s", exc)
+    else:
+        logger.info("[YTDLP] up to date (%s)", installed)
+    return {"installed": installed, "latest": latest, "drift": drift}
 
 
 def _spotify_token_alert_state_path():

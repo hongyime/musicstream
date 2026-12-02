@@ -15,9 +15,10 @@ def test_backup_publishes_only_complete_unique_dump(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
 
     def fake_run(command, **kwargs):
+        import gzip
         dump_path = Path(command[command.index("--file") + 1])
         assert dump_path.suffix == ".tmp"
-        dump_path.write_text("-- complete dump", encoding="utf-8")
+        dump_path.write_bytes(gzip.compress(b"-- complete dump"))
         return MagicMock(returncode=0, stderr="")
 
     monkeypatch.setattr(tasks.subprocess, "run", fake_run)
@@ -26,7 +27,8 @@ def test_backup_publishes_only_complete_unique_dump(tmp_path, monkeypatch):
     assert result is not None
     published = Path(result)
     assert published.is_file()
-    assert published.read_text(encoding="utf-8") == "-- complete dump"
+    import gzip
+    assert gzip.decompress(published.read_bytes()) == b"-- complete dump"
     assert not list(tmp_path.glob("*.tmp"))
     assert not list(tmp_path.glob(".*.tmp"))
 
@@ -139,15 +141,19 @@ def test_restore_verification_stops_on_restore_error_and_cleans_database(tmp_pat
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        if "-c" in command and command[command.index("-c") + 1].startswith("CREATE DATABASE"):
-            return MagicMock(returncode=0, stderr="", stdout="")
-        if kwargs.get("stdin") is not None:
-            assert "ON_ERROR_STOP=1" in command
-            return MagicMock(returncode=1, stderr="SQL restore error", stdout="")
         return MagicMock(returncode=0, stderr="", stdout="")
 
+    class _FailingPsql(_FakePsql):
+        def __init__(self, command, **kwargs):
+            super().__init__(command, **kwargs)
+            assert "ON_ERROR_STOP=1" in command
+            self.returncode = 1
+
+    _FakePsql.instances = []
     monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks.subprocess, "Popen", _FailingPsql)
     assert tasks.verify_backup_restore() is False
+    assert len(_FakePsql.instances) == 1
     assert not (dump.with_name(dump.name + ".verified")).exists()
     assert any("DROP DATABASE IF EXISTS" in command for args in calls for command in args)
 
@@ -160,8 +166,6 @@ def test_restore_verification_checks_all_tables_and_track_data(tmp_path, monkeyp
     def fake_run(command, **kwargs):
         if "-c" in command and command[command.index("-c") + 1].startswith("CREATE DATABASE"):
             return MagicMock(returncode=0, stderr="", stdout="")
-        if kwargs.get("stdin") is not None:
-            return MagicMock(returncode=0, stderr="", stdout="")
         query = command[-1]
         if "information_schema.tables" in query:
             return MagicMock(
@@ -173,8 +177,11 @@ def test_restore_verification_checks_all_tables_and_track_data(tmp_path, monkeyp
             return MagicMock(returncode=0, stderr="", stdout="12\n")
         return MagicMock(returncode=0, stderr="", stdout="")
 
+    _FakePsql.instances = []
     monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks.subprocess, "Popen", _FakePsql)
     assert tasks.verify_backup_restore() is True
+    assert _FakePsql.instances[0].stdin.getvalue() == b"-- dump", "legacy .sql streams as-is"
     assert (tmp_path / "musicstream_test.sql.verified").exists()
 
 
@@ -212,3 +219,165 @@ def test_orphan_inventory_job_uses_configured_week_interval(monkeypatch):
     assert call.args[0] is tasks.log_orphan_file_inventory
     assert call.args[1] == "interval"
     assert call.kwargs["days"] == 3
+
+
+# ── C2: gzip-compressed dumps ─────────────────────────────────────────────────
+import gzip  # noqa: E402
+
+SQL = "-- PostgreSQL database dump\nCREATE TABLE tracks (id int);\n" + ("INSERT INTO tracks VALUES (1);\n" * 2000)
+
+
+def test_backup_writes_gzip_dump_with_pg_dump_compression(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setattr(tasks, "_prune_backups", lambda: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
+    seen: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        seen.append(command)
+        assert "--compress=gzip:6" in command
+        out = Path(command[command.index("--file") + 1])
+        with gzip.open(out, "wt", encoding="utf-8") as fh:
+            fh.write(SQL)
+        return MagicMock(returncode=0, stderr="")
+
+    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    published = Path(tasks.db_backup())
+
+    assert published.name.endswith(".sql.gz")
+    with gzip.open(published, "rt", encoding="utf-8") as fh:
+        assert fh.read() == SQL
+    assert published.stat().st_size < 0.3 * len(SQL.encode())
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_backup_rejects_corrupt_gzip_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setattr(tasks, "_prune_backups", lambda: None)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
+
+    def fake_run(command, **kwargs):
+        out = Path(command[command.index("--file") + 1])
+        good = gzip.compress(SQL.encode())
+        out.write_bytes(good[: len(good) // 2])  # truncated stream
+        return MagicMock(returncode=0, stderr="")
+
+    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    assert tasks.db_backup() is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_prune_handles_gzip_legacy_sql_and_verified_markers(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setattr(tasks, "BACKUP_RETENTION_DAYS", 1)
+    monkeypatch.setattr(tasks, "BACKUP_KEEP_COUNT", 2)
+    now = tasks.time.time()
+    verified_legacy = tmp_path / "musicstream_a.sql"
+    newest_gz = tmp_path / "musicstream_c.sql.gz"
+    middle_gz = tmp_path / "musicstream_b.sql.gz"
+    for path, age in ((verified_legacy, 5), (middle_gz, 2), (newest_gz, 0)):
+        path.write_bytes(b"x")
+        os.utime(path, (now - age * 86400, now - age * 86400))
+    (tmp_path / (verified_legacy.name + ".verified")).touch()
+    middle_marker = tmp_path / (middle_gz.name + ".verified")
+    middle_marker.touch()
+    os.utime(middle_marker, (now - 3 * 86400, now - 3 * 86400))
+
+    tasks._prune_backups()
+
+    assert newest_gz.exists() and verified_legacy.exists()
+    assert not middle_gz.exists() and not middle_marker.exists()
+
+
+class _FakePsql:
+    """Popen stand-in recording the bytes psql receives on stdin."""
+
+    instances: list["_FakePsql"] = []
+
+    def __init__(self, command, **kwargs):
+        import io
+        self.command = command
+        self.kwargs = kwargs
+        self.stdin = io.BytesIO()
+        self.stdin.close = lambda: None  # keep buffer readable after close()
+        self.returncode = 0
+        _FakePsql.instances.append(self)
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def kill(self):
+        pass
+
+
+def test_restore_verification_streams_decompressed_sql_into_psql(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
+    dump = tmp_path / "musicstream_test.sql.gz"
+    dump.write_bytes(gzip.compress(SQL.encode()))
+    _FakePsql.instances = []
+
+    def fake_run(command, **kwargs):
+        assert kwargs.get("stdin") is None, "restore must stream through Popen"
+        query = command[-1]
+        if "information_schema.tables" in query:
+            return MagicMock(returncode=0, stderr="", stdout=",".join(tasks._EXPECTED_RESTORE_TABLES))
+        if query == "SELECT count(*) FROM tracks;":
+            return MagicMock(returncode=0, stderr="", stdout="2000\n")
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks.subprocess, "Popen", _FakePsql)
+
+    assert tasks.verify_backup_restore() is True
+    (psql,) = _FakePsql.instances
+    assert "ON_ERROR_STOP=1" in psql.command
+    assert psql.stdin.getvalue() == SQL.encode(), "psql must receive plain SQL, not gzip bytes"
+    assert (tmp_path / "musicstream_test.sql.gz.verified").exists()
+
+
+# ── C2: honest yt-dlp drift check (no in-container pip) ───────────────────────
+def test_update_ytdlp_checks_pypi_drift_without_pip(monkeypatch, caplog):
+    import logging
+    import yt_dlp.version
+
+    monkeypatch.setattr(tasks.subprocess, "run",
+                        lambda *a, **k: pytest.fail("update_ytdlp must not run pip"))
+    monkeypatch.setattr(yt_dlp.version, "__version__", "2026.11.23")
+
+    class _Resp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"info": {"version": "2026.12.01"}}
+
+    calls = []
+
+    def fake_get(url, timeout=None, **kwargs):
+        calls.append(url)
+        return _Resp()
+
+    import requests
+    monkeypatch.setattr(requests, "get", fake_get)
+
+    with caplog.at_level(logging.WARNING):
+        report = tasks.update_ytdlp()
+
+    assert calls == ["https://pypi.org/pypi/yt-dlp/json"]
+    assert report == {"installed": "2026.11.23", "latest": "2026.12.01", "drift": True}
+    assert any("rebuild" in r.getMessage().lower() for r in caplog.records)
+
+
+def test_update_ytdlp_reports_no_drift_when_current(monkeypatch):
+    import requests
+    import yt_dlp.version
+
+    monkeypatch.setattr(yt_dlp.version, "__version__", "2026.12.01")
+    monkeypatch.setattr(requests, "get", lambda url, timeout=None, **k: MagicMock(
+        status_code=200, raise_for_status=lambda: None,
+        json=lambda: {"info": {"version": "2026.12.01"}}))
+
+    assert tasks.update_ytdlp() == {"installed": "2026.12.01", "latest": "2026.12.01", "drift": False}

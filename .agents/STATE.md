@@ -5,7 +5,14 @@
 - [x] P2: `query_counter` fixture in `tests/conftest.py` (before_cursor_execute listener, removed on exit).
 - [x] P3: `mypy src` 67 errors → 0 (third-party overrides in `pyproject.toml`; real fixes: tasks.py orphan-intent None guard w/ regression test, SpotiFLAC permit Optional, librespot class narrowing, scraper artist_id None skip, daemon tracemalloc/health typing). Deleted dead+broken `download_batch_spotdl` (0 callers; missing session args). CI mypy job now blocking. OpenAPI snapshot: spotify callback `code`/`error` now nullable.
 - Gates after Phase 0: ruff clean, mypy 0, pytest 458 passed/7 skipped, frontend lint+test+build clean.
-- Next: Phase 1 B2.
+- [x] B2 (`d74b766`): `FileOrganiser.organise(..., replace_owned=False)`; downloader passes `replace_owned=bool(prior_file_path)` and removes a superseded prior file (in media root, unclaimed) BEFORE `apply_quality_cutoff()`; verified adoption of unowned files (tags, ±5s, ≥100 kB, bitrate) else quarantine. Repro test showed upgrade landing as `<name> (2).mp3`.
+- [x] C1 (`688a3f2`): `socket.create_connection` probe; `download_pipeline(run_type=...)` records DaemonRun only after acquiring the lock (+active-run exclusion in `_close_orphaned_runs`; startup uses it too); orphan `DownloadIntent` None guard; tuple `.yield_per(500)` in cleanup_orphans / orphan inventory / generate_folder_jpgs / m3u exports.
+- [x] A1 (`7719c31`): one `_downloaded_lookup` per `DiscoverWeekly.run()` (20 → 1 tracks scan for 20-track playlist), `load_only` columns; LB feeds pick newest dated title per kind.
+- [x] C2: `.sql.gz` backups (`pg_dump --compress=gzip:6`, gzip-integrity check before publish), prune/verify handle `.sql.gz` + legacy `.sql` + `.verified`; restore streams decompressed SQL via `Popen`; `update_ytdlp()` is now a PyPI drift check (no pip); `IntegrityChecker.run(max_tracks=, full_hash=)` stalest-first (`last_checked_at NULLS FIRST, id`), opt-in `INTEGRITY_STAT_ASSISTED`, `INTEGRITY_MAX_TRACKS` env (default = full run). Real-DB probe: gzip dump 99.8 MB vs 520.5 MB raw (19%), `gzip -t` OK.
+- BLOCKED on user approval: host `~/.config/systemd/user/musicstream-compose.service` still points at `/media/ultra-touch` (NRestarts ~33k, fail-looping). Do NOT copy repo `systemd/musicstream-compose.service` (template: /opt/musicstream, multi-user.target). Proposed minimal fix = replace the two `/media/ultra-touch` paths with `/media/seagatefatgreenNADD1400music`; `docker compose up -d --dry-run` shows no container recreation.
+- NOT deployed: Phase 0/1 code is on main but the running daemon image predates it (needs approved rebuild). Human Evals (pending-with-file_path drop, interrupted-run rate, backup size) need that deploy.
+- Gates after Phase 1: ruff clean, mypy 0, pytest 489 passed/7 skipped, frontend lint+test+build clean; prod logs untouched by pytest.
+- Next: Phase 2 B1 (retire spotdl, single executor, keyset pending, yt-dlp match_filter).
 
 ## Checklist completed (2026-11-30)
 - [x] Critical: `.github/workflows/docker-publish.yml` `aquasecurity/trivy-action` 0.28.0 -> 0.35.0 (advisory patched version).

@@ -35,7 +35,8 @@ cleanup() { psql_main -c "DROP DATABASE IF EXISTS ${SCRATCH_DB};" >/dev/null 2>&
 fail() { log "FAIL: $1"; exit "${2:-1}"; }
 
 # Newest backup on the host.
-latest="$(ls -1t "${BACKUP_DIR}"/musicstream_*.sql 2>/dev/null | head -n1 || true)"
+# Dumps are gzip (.sql.gz) since 2026-12; legacy plain .sql still accepted.
+latest="$(ls -1t "${BACKUP_DIR}"/musicstream_*.sql.gz "${BACKUP_DIR}"/musicstream_*.sql 2>/dev/null | head -n1 || true)"
 [ -n "${latest}" ] || fail "no backup found in ${BACKUP_DIR} (db_backup runs daily / on boot)" 2
 log "verifying restore of: ${latest}"
 
@@ -46,7 +47,11 @@ psql_main -c "DROP DATABASE IF EXISTS ${SCRATCH_DB};" >/dev/null 2>&1 || true
 psql_main -c "CREATE DATABASE ${SCRATCH_DB};" >/dev/null 2>&1 || fail "could not create scratch DB ${SCRATCH_DB}" 2
 
 # Restore via stdin (the dump lives on the daemon mount, not this container).
-docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$SCRATCH_DB" < "${latest}" >/dev/null 2>&1 \
+case "${latest}" in
+  *.gz) dump_cat=(gzip -dc "${latest}") ;;
+  *)    dump_cat=(cat "${latest}") ;;
+esac
+"${dump_cat[@]}" | docker exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$SCRATCH_DB" >/dev/null 2>&1 \
   || fail "psql rejected SQL while restoring ${latest}"
 
 # Assert every application and migration table expected in a complete dump.

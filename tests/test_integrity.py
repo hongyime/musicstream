@@ -218,3 +218,143 @@ class TestIntegrityCheckerRun:
             assert len(commits) == 2
         finally:
             session.close()
+
+
+# ── C2: incremental, resumable integrity runs ─────────────────────────────────
+
+@pytest.fixture
+def fresh_session():
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    sess = sessionmaker(bind=eng, expire_on_commit=False)()
+    yield sess
+    sess.close()
+    eng.dispose()
+
+
+def _real_file_track(session, tmp_path, name, last_checked_at=None, blocked=False):
+    from datetime import datetime, timezone  # noqa: F401
+
+    path = tmp_path / f"{name}.mp3"
+    path.write_bytes(name.encode())
+    t = Track(spotify_uri=f"spotify:track:{name}", title=name, artist="A",
+              status=TrackStatus.DOWNLOADED.value, file_path=str(path),
+              file_sha256=_sha256(name.encode()), file_size_bytes=len(name),
+              last_checked_at=last_checked_at, blocked=blocked, cover_art_source="none")
+    session.add(t)
+    session.flush()
+    return t
+
+
+class TestIncrementalIntegrity:
+    def test_integrity_checker_incremental_nulls_first_and_stat_skip(
+        self, fresh_session, tmp_path, monkeypatch,
+    ):
+        from datetime import datetime, timedelta, timezone
+        from src.integrity import checker as checker_mod
+
+        session = fresh_session
+        old = datetime.now(timezone.utc) - timedelta(days=10)
+        older = datetime.now(timezone.utc) - timedelta(days=20)
+        t_old = _real_file_track(session, tmp_path, "old", last_checked_at=old)
+        t_new1 = _real_file_track(session, tmp_path, "never1")
+        t_new2 = _real_file_track(session, tmp_path, "never2")
+        t_older = _real_file_track(session, tmp_path, "older", last_checked_at=older)
+        session.commit()
+
+        hashed: list[str] = []
+        real_sha = checker_mod.compute_sha256
+        monkeypatch.setattr(checker_mod, "compute_sha256",
+                            lambda p: hashed.append(Path(p).stem) or real_sha(p))
+
+        first = IntegrityChecker().run(session, max_tracks=2)
+        assert first.total_checked == 2
+        assert hashed == ["never1", "never2"], "never-checked rows first, then by id"
+
+        hashed.clear()
+        second = IntegrityChecker().run(session, max_tracks=2)
+        assert hashed == ["older", "old"], "then the stalest last_checked_at"
+        assert second.ok == 2
+
+        # Stat-assisted: unchanged size and mtime older than last check → no hash.
+        hashed.clear()
+        monkeypatch.setenv("INTEGRITY_STAT_ASSISTED", "true")
+        third = IntegrityChecker().run(session)
+        assert third.total_checked == 4 and third.ok == 4
+        assert hashed == []
+
+        hashed.clear()
+        IntegrityChecker().run(session, full_hash=True)
+        assert sorted(hashed) == ["never1", "never2", "old", "older"]
+        assert {t.status for t in (t_old, t_new1, t_new2, t_older)} == {TrackStatus.DOWNLOADED.value}
+
+    def test_incremental_run_never_revisits_rows_across_batch_commits(
+        self, fresh_session, tmp_path, monkeypatch,
+    ):
+        from src.integrity import checker as checker_mod
+
+        session = fresh_session
+        for i in range(5):
+            _real_file_track(session, tmp_path, f"t{i}")
+        _real_file_track(session, tmp_path, "blocked", blocked=True)
+        session.commit()
+        monkeypatch.setattr(checker_mod, "COMMIT_BATCH_SIZE", 2)
+        hashed: list[str] = []
+        real_sha = checker_mod.compute_sha256
+        monkeypatch.setattr(checker_mod, "compute_sha256",
+                            lambda p: hashed.append(Path(p).stem) or real_sha(p))
+
+        result = IntegrityChecker().run(session)
+
+        assert sorted(hashed) == [f"t{i}" for i in range(5)], "each row hashed exactly once"
+        assert result.ok == 5 and result.skipped == 1 and result.total_checked == 6
+
+    def test_stat_assist_still_hashes_when_size_changed(self, fresh_session, tmp_path, monkeypatch):
+        from datetime import datetime, timedelta, timezone
+        from src.integrity import checker as checker_mod
+
+        session = fresh_session
+        t = _real_file_track(session, tmp_path, "grown",
+                             last_checked_at=datetime.now(timezone.utc) - timedelta(hours=1))
+        day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).timestamp()
+        os.utime(t.file_path, (day_ago, day_ago))  # mtime predates the last check
+        t.file_size_bytes = 1  # ...but the recorded size no longer matches
+        session.commit()
+        monkeypatch.setenv("INTEGRITY_STAT_ASSISTED", "true")
+        hashed: list[str] = []
+        real_sha = checker_mod.compute_sha256
+        monkeypatch.setattr(checker_mod, "compute_sha256",
+                            lambda p: hashed.append(Path(p).stem) or real_sha(p))
+
+        IntegrityChecker().run(session)
+
+        assert hashed == ["grown"]
+
+
+@pytest.mark.parametrize("env_value, expected", [(None, None), ("2000", 2000), ("0", None), ("junk", None)])
+def test_integrity_check_task_reads_max_tracks_env(monkeypatch, env_value, expected):
+    from contextlib import contextmanager
+    import src.db
+    from src.core import tasks
+    from src.integrity import checker as checker_mod
+
+    seen = {}
+
+    def fake_run(self, session, *, max_tracks=None, full_hash=False):
+        seen["max_tracks"] = max_tracks
+        return IntegrityResult()
+
+    @contextmanager
+    def fake_session():
+        yield object()
+
+    monkeypatch.setattr(checker_mod.IntegrityChecker, "run", fake_run)
+    monkeypatch.setattr(src.db, "get_session", fake_session)
+    if env_value is None:
+        monkeypatch.delenv("INTEGRITY_MAX_TRACKS", raising=False)
+    else:
+        monkeypatch.setenv("INTEGRITY_MAX_TRACKS", env_value)
+
+    tasks.integrity_check()
+
+    assert seen["max_tracks"] == expected

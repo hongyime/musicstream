@@ -751,8 +751,8 @@ container). This directory is git-ignored.
 
 ```
 ./backups/
-├── musicstream_20261008_050015.sql
-├── musicstream_20261007_050012.sql
+├── musicstream_20261008_050015_<id>.sql.gz
+├── musicstream_20261007_050012_<id>.sql.gz
 └── ... (files older than 14 days are pruned)
 ```
 
@@ -762,8 +762,8 @@ The daemon creates a `pg_dump` snapshot in parallel on startup and daily at 05:0
 
 ```bash
 pg_dump -U musicstream -h postgres musicstream \
-  --no-owner --no-acl \
-  -f /app/backups/musicstream_$(date +%Y%m%d_%H%M%S).sql
+  --compress=gzip:6 \
+  -f /app/backups/musicstream_$(date +%Y%m%d_%H%M%S)_<id>.sql.gz
 ```
 
 After each backup, snapshots older than the configured 14-day retention are pruned.

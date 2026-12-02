@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 from datetime import datetime, timezone
+from typing import Iterator, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from src.models import Track, TrackStatus
@@ -50,10 +53,24 @@ class IntegrityChecker:
     re-enter the download pipeline automatically.
     """
 
-    def run(self, session: Session) -> IntegrityResult:
+    def run(
+        self,
+        session: Session,
+        *,
+        max_tracks: Optional[int] = None,
+        full_hash: bool = False,
+    ) -> IntegrityResult:
         """
-        Iterate all tracks with ``status='downloaded'`` and a non-null
-        ``file_path`` and verify each one.
+        Verify downloaded tracks, stalest first.
+
+        Rows are taken in ``last_checked_at`` order (never-checked first, then
+        oldest, ties by id) among those not yet checked in *this* run, so a
+        bounded run (``max_tracks``) resumes where the previous one stopped and
+        a full run never revisits a row across its batch commits.
+
+        With ``INTEGRITY_STAT_ASSISTED=true`` a file whose size equals
+        ``file_size_bytes`` and whose mtime predates its last successful check
+        is counted ok without re-hashing; ``full_hash=True`` forces hashing.
 
         For each track:
 
@@ -79,22 +96,32 @@ class IntegrityChecker:
         """
         result = IntegrityResult()
         now = datetime.now(timezone.utc)
+        stat_assisted = not full_hash and os.environ.get(
+            "INTEGRITY_STAT_ASSISTED", "false"
+        ).lower() in ("1", "true", "yes", "on")
 
-        tracks = self._tracks_in_batches(session)
+        # §W3 T13/V7: blocked tracks are inert — counted, never touched.
+        result.skipped = (
+            session.query(Track)
+            .filter(
+                Track.status == TrackStatus.DOWNLOADED.value,
+                Track.file_path.isnot(None),
+                Track.blocked.is_(True),
+            )
+            .count()
+        )
+        result.total_checked = result.skipped
+
+        tracks = self._tracks_in_batches(session, now, max_tracks)
 
         for track in tracks:
             result.total_checked += 1
-
-            # §W3 T13/V7: blocked tracks are inert — never auto-requeued.
-            if track.blocked:
-                result.skipped += 1
-                continue
 
             file_path: str = track.file_path  # type: ignore[assignment]  # filtered above
 
             # ── 1. Existence check ─────────────────────────────────────────────
             try:
-                import os
+                st = os.stat(file_path)
                 exists = os.path.isfile(file_path)
             except (OSError, TypeError):
                 exists = False
@@ -119,6 +146,12 @@ class IntegrityChecker:
                 track.last_checked_at = now
                 session.add(track)
                 result.missing += 1
+                continue
+
+            if stat_assisted and self._unchanged_since_check(track, st):
+                track.last_checked_at = now
+                session.add(track)
+                result.ok += 1
                 continue
 
             # ── 2. Hash check ──────────────────────────────────────────────────
@@ -198,7 +231,6 @@ class IntegrityChecker:
                 # Do NOT mutate file_sha256 — keep original for forensics.
                 track.status = "pending"
                 try:
-                    import os
                     os.remove(file_path)
                 except OSError as exc:
                     logger.warning("Could not remove corrupt file for track %d: %s", track.id, exc)
@@ -257,24 +289,51 @@ class IntegrityChecker:
         return result
 
     @staticmethod
-    def _tracks_in_batches(session: Session):
-        """Yield downloaded tracks in independently committed batches."""
-        last_id = 0
-        while True:
+    def _unchanged_since_check(track: Track, st: os.stat_result) -> bool:
+        """Size matches the record and the file was not modified after the
+        last check that passed (the row is still DOWNLOADED, so it passed)."""
+        if not track.last_checked_at or not track.file_sha256:
+            return False
+        if track.file_size_bytes is None or st.st_size != track.file_size_bytes:
+            return False
+        checked = track.last_checked_at
+        if checked.tzinfo is None:
+            checked = checked.replace(tzinfo=timezone.utc)
+        return st.st_mtime_ns < int(checked.timestamp() * 1_000_000_000)
+
+    @staticmethod
+    def _tracks_in_batches(
+        session: Session, run_started_at: datetime, max_tracks: Optional[int] = None,
+    ) -> Iterator[Track]:
+        """Yield unblocked downloaded tracks not yet checked in this run,
+        stalest first, committing after each batch.
+
+        Every yielded row gets ``last_checked_at >= run_started_at`` or leaves
+        DOWNLOADED, so re-querying from the top after each commit never
+        returns it again — no offset/keyset drift as rows are updated.
+        """
+        remaining = max_tracks if max_tracks is not None else None
+        while remaining is None or remaining > 0:
+            limit = COMMIT_BATCH_SIZE if remaining is None else min(COMMIT_BATCH_SIZE, remaining)
             batch = (
                 session.query(Track)
                 .filter(
-                    Track.id > last_id,
                     Track.status == TrackStatus.DOWNLOADED.value,
                     Track.file_path.isnot(None),
+                    Track.blocked.is_(False),
+                    or_(
+                        Track.last_checked_at.is_(None),
+                        Track.last_checked_at < run_started_at,
+                    ),
                 )
-                .order_by(Track.id)
-                .limit(COMMIT_BATCH_SIZE)
+                .order_by(Track.last_checked_at.asc().nulls_first(), Track.id.asc())
+                .limit(limit)
                 .all()
             )
             if not batch:
                 return
             for track in batch:
                 yield track
-            last_id = batch[-1].id
+            if remaining is not None:
+                remaining -= len(batch)
             session.commit()
