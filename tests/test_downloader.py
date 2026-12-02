@@ -1264,6 +1264,13 @@ class TestYtDlpRemoteComponents:
 class TestTier2CandidateSelection:
     """Tier 2 must not spend downloads on candidates it cannot validate."""
 
+    @pytest.fixture(autouse=True)
+    def _cookies_in_cwd(self, tmp_path, monkeypatch):
+        # Tier 2 reads a CWD-relative cookies.txt; it is gitignored, so CI has
+        # none and the tier would skip as NOT_AVAILABLE. Keep tests hermetic.
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
     @staticmethod
     def _orchestrator(tmp_path, search_results, download_duration=7200):
         import types
