@@ -52,6 +52,9 @@ _MONTHS = {
 
 DURATION_TOLERANCE_MS = 5000
 
+# (normalized title, normalized artist) -> downloaded, unblocked tracks
+DownloadedLookup = dict[tuple[str, str], list[Track]]
+
 
 def _playlist_date(title: str) -> date:
     """Parse the date troi puts in playlist titles; oldest fallback sorts last."""
@@ -109,16 +112,19 @@ class DiscoverWeekly:
         playlists = self.find_weekly_playlists()
         results = []
         m3u_paths = []
+        # One normalized index of the downloaded library for the whole run;
+        # every playlist (LB and Spotify) matches against it.
+        downloaded_lookup = self._downloaded_lookup(session)
 
         for meta in playlists:
-            summary = self.process_playlist(session, meta)
+            summary = self.process_playlist(session, meta, downloaded_lookup)
             results.append(summary)
             if summary.get("m3u_path"):
                 m3u_paths.append(summary["m3u_path"])
 
         for meta in self.find_spotify_playlists():
             try:
-                summary = self.process_spotify_playlist(session, meta)
+                summary = self.process_spotify_playlist(session, meta, downloaded_lookup)
             except Exception as exc:
                 logger.warning(
                     "Spotify discovery playlist %r failed: %s", meta.get("title"), exc
@@ -145,27 +151,34 @@ class DiscoverWeekly:
             f"{_LB_BASE}/1/user/{self._username}/playlists/createdfor",
         ]
 
-        found: dict[str, dict] = {}
+        # Newest dated title per kind wins regardless of API order; undated
+        # titles parse to date.min, and ties keep the first one seen.
+        found: dict[str, tuple[date, dict]] = {}
         for feed_url in feeds:
             resp = self._get(feed_url)
             items = resp.get("payload", {}).get("playlists", []) or []
             for item in items:
                 title = (item.get("playlist") or {}).get("title") or item.get("title") or ""
                 matched_kind = self._match_weekly(title)
-                if not matched_kind or matched_kind in found:
+                if not matched_kind:
                     continue
                 mbid = self._mbid_from_identifier(
                     item.get("identifier") or item.get("mbid") or ""
                 )
-                if mbid:
-                    found[matched_kind] = {
-                        "kind": matched_kind,
-                        "title": title,
-                        "mbid": mbid,
-                        "feed": "createdfor" if "createdfor" in feed_url else "own",
-                    }
+                if not mbid:
+                    continue
+                when = _playlist_date(title)
+                current = found.get(matched_kind)
+                if current is not None and when <= current[0]:
+                    continue
+                found[matched_kind] = (when, {
+                    "kind": matched_kind,
+                    "title": title,
+                    "mbid": mbid,
+                    "feed": "createdfor" if "createdfor" in feed_url else "own",
+                })
 
-        out = list(found.values())
+        out = [m for _when, m in sorted(found.values(), key=lambda item: item[0], reverse=True)]
         logger.info("Found %d weekly playlist(s): %s", len(out), [p["title"] for p in out])
         return out
 
@@ -223,7 +236,12 @@ class DiscoverWeekly:
         )
         return out
 
-    def process_spotify_playlist(self, session: Session, meta: dict) -> dict:
+    def process_spotify_playlist(
+        self,
+        session: Session,
+        meta: dict,
+        downloaded_lookup: Optional[DownloadedLookup] = None,
+    ) -> dict:
         """Scrape a Spotify discovery playlist and export its on-disk members."""
         scraper = self._spotify()
         empty = {
@@ -242,13 +260,16 @@ class DiscoverWeekly:
         scraper._upsert_tracks(session, raw, source)
         scraper._update_source(session, source, None, len(raw))
 
+        if downloaded_lookup is None:
+            downloaded_lookup = self._downloaded_lookup(session)
         resolved_members = []
         for item in raw:
             data = scraper._extract_track_data(item)
             if not data:
                 continue
             local = self._resolve_local(
-                session, "", data["title"], data["artist"], data["duration_ms"]
+                session, "", data["title"], data["artist"], data["duration_ms"],
+                downloaded_lookup,
             )
             if local is not None:
                 resolved_members.append((local, item))
@@ -277,7 +298,12 @@ class DiscoverWeekly:
 
     # ── Core pipeline ─────────────────────────────────────────────────────────
 
-    def process_playlist(self, session: Session, meta: dict) -> dict:
+    def process_playlist(
+        self,
+        session: Session,
+        meta: dict,
+        downloaded_lookup: Optional[DownloadedLookup] = None,
+    ) -> dict:
         jspf = self.fetch_jspf(meta["mbid"])
         title = jspf.get("title") or meta["title"]
         tracks = jspf.get("track", []) or []
@@ -285,7 +311,8 @@ class DiscoverWeekly:
         resolved_members = []   # (track, entry) already on disk
         queued_missing = 0
         unresolved_failures = 0
-        downloaded_lookup = self._downloaded_lookup(session)
+        if downloaded_lookup is None:
+            downloaded_lookup = self._downloaded_lookup(session)
 
         from src.discovery.listenbrainz import ListenBrainzDiscovery
         ingester = ListenBrainzDiscovery()
@@ -357,7 +384,7 @@ class DiscoverWeekly:
         title: str,
         artist: str,
         duration_ms: Optional[int],
-        downloaded_lookup: Optional[dict[tuple[str, str], list[Track]]] = None,
+        downloaded_lookup: Optional[DownloadedLookup] = None,
     ) -> Optional[Track]:
         """Download-ready local hit? MBID exact first, then fuzzy ±5s (V7: skip blocked)."""
         if mbid:
@@ -377,10 +404,19 @@ class DiscoverWeekly:
         return self._fuzzy_match(session, title, artist, duration_ms, downloaded_lookup)
 
     @staticmethod
-    def _downloaded_lookup(session: Session) -> dict[tuple[str, str], list[Track]]:
-        """Index normalized local metadata once for weekly-playlist matching."""
-        lookup: dict[tuple[str, str], list[Track]] = {}
-        tracks = session.query(Track).filter(
+    def _downloaded_lookup(session: Session) -> DownloadedLookup:
+        """Index normalized local metadata once for weekly-playlist matching.
+
+        Loads only the columns matching and m3u export read, so the index of a
+        50k+ track library stays small.
+        """
+        from sqlalchemy.orm import load_only
+
+        lookup: DownloadedLookup = {}
+        tracks = session.query(Track).options(load_only(
+            Track.id, Track.title, Track.artist, Track.duration_ms,
+            Track.file_path, Track.status, Track.blocked,
+        )).filter(
             Track.status == TrackStatus.DOWNLOADED.value,
             Track.file_path.isnot(None),
             Track.blocked.is_(False),
@@ -395,7 +431,7 @@ class DiscoverWeekly:
         title: str,
         artist: str,
         duration_ms: Optional[int],
-        downloaded_lookup: Optional[dict[tuple[str, str], list[Track]]] = None,
+        downloaded_lookup: Optional[DownloadedLookup] = None,
     ) -> Optional[Track]:
         if not title or not artist:
             return None

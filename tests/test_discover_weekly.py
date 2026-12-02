@@ -315,3 +315,110 @@ def test_process_spotify_playlist_queues_and_exports(session, seeded, tmp_path, 
 
 
 
+
+
+# ── A1: one downloaded-track lookup per run, newest LB playlist per kind ─────
+class _NoDbSpotify(_StubSpotify):
+    """Scraper stub whose upsert never touches `tracks`, so query counts
+    measure DiscoverWeekly's own reads only."""
+
+    def _upsert_tracks(self, session, raw_items, source):
+        return 0
+
+
+def _spotify_items(n, prefix="a1"):
+    return [
+        {"track": {"id": f"{prefix}{i}", "uri": f"spotify:track:{prefix}{i}",
+                   "name": f"A1 Song {i}", "artists": [{"name": "A1 Artist"}],
+                   "duration_ms": 200_000}}
+        for i in range(n)
+    ]
+
+
+def test_process_spotify_playlist_reuses_lookup(engine, session, tmp_path, monkeypatch, query_counter):
+    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
+    for i in range(10):  # half of the playlist is already on disk
+        _make_track(session, f"spotify:track:a1{i}", status="downloaded",
+                    title=f"A1 Song {i}", artist="A1 Artist", duration_ms=200_500,
+                    file_path=f"Y:/music/a1_{i}.mp3")
+    _make_track(session, "spotify:track:a1-blocked", status="downloaded",
+                title="A1 Song 15", artist="A1 Artist", duration_ms=200_000,
+                file_path="Y:/music/blocked.mp3", blocked=True)
+    dw = DiscoverWeekly(spotify_scraper=_NoDbSpotify([], _spotify_items(20)))
+
+    with query_counter(engine) as queries:
+        summary = dw.process_spotify_playlist(
+            session, {"kind": "daily_jams", "title": "Daily Jams A1", "spotify_id": "pl-a1"},
+        )
+
+    assert summary["entries"] == 20
+    assert summary["resolved_local"] == 10, "blocked track must not resolve"
+    track_reads = [q for q in queries if "FROM tracks" in q]
+    assert len(track_reads) <= 2, f"{len(track_reads)} tracks queries for a 20-track playlist"
+
+
+def test_run_shares_one_lookup_across_lb_and_spotify_playlists(session, seeded, tmp_path, monkeypatch):
+    from src.discovery.listenbrainz import ListenBrainzDiscovery
+
+    monkeypatch.setattr(ListenBrainzDiscovery, "_fetch_mb_metadata", lambda self, mbid: None)
+    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
+    http = _StubHTTP({
+        "/playlists/createdfor": PLAYLIST_LIST,
+        "/playlists": {"payload": {"playlists": []}},
+        "/playlist/aaaa1111": {"playlist": JSPF},
+    })
+    spotify = _NoDbSpotify(
+        [{"id": "d1", "name": "Daily Jams for u, 2026-11-30 Mon"},
+         {"id": "w1", "name": "Weekly Jams for u, week of 2026-11-23 Mon"}],
+        _spotify_items(3, prefix="share"),
+    )
+    dw = DiscoverWeekly(username="qa_user", http_session=http, spotify_scraper=spotify)
+    calls = []
+    build = DiscoverWeekly._downloaded_lookup
+
+    def record(active_session):
+        calls.append(active_session)
+        return build(active_session)
+
+    monkeypatch.setattr(DiscoverWeekly, "_downloaded_lookup", staticmethod(record))
+
+    summary = dw.run(session)
+
+    assert len(summary["playlists"]) == 3
+    assert calls == [session], "one lookup shared by every playlist in the run"
+
+
+def _lb_item(title, mbid_suffix):
+    return {"playlist": {"title": title},
+            "identifier": f"https://api.listenbrainz.org/1/playlist/{mbid_suffix}-1111-1111-1111-111111111111"}
+
+
+def test_find_weekly_playlists_prefers_latest_date(session):
+    own = {"payload": {"playlists": [
+        _lb_item("Weekly Exploration for u, week of 2026-10-01 Thu", "aaaa0001"),
+        _lb_item("Weekly Exploration (no date at all)", "aaaa0002"),
+        _lb_item("Weekly Jams for u, week of 2026-09-14 Mon", "bbbb0001"),
+    ]}}
+    createdfor = {"payload": {"playlists": [
+        _lb_item("Weekly Exploration for u, week of 2026-11-30 Mon", "aaaa0003"),
+        _lb_item("Weekly Jams for u, week of 2026-11-23 Mon", "bbbb0002"),
+    ]}}
+    http = _StubHTTP({"/playlists/createdfor": createdfor, "/playlists": own})
+
+    found = {p["kind"]: p for p in DiscoverWeekly(username="u", http_session=http).find_weekly_playlists()}
+
+    assert found["weekly_exploration"]["title"].endswith("2026-11-30 Mon")
+    assert found["weekly_exploration"]["mbid"].startswith("aaaa0003")
+    assert found["weekly_jams"]["title"].endswith("2026-11-23 Mon")
+
+
+def test_find_weekly_playlists_undated_titles_keep_feed_order(session):
+    own = {"payload": {"playlists": [
+        _lb_item("Weekly Exploration first undated", "cccc0001"),
+        _lb_item("Weekly Exploration second undated", "cccc0002"),
+    ]}}
+    http = _StubHTTP({"/playlists/createdfor": {"payload": {"playlists": []}}, "/playlists": own})
+
+    found = DiscoverWeekly(username="u", http_session=http).find_weekly_playlists()
+
+    assert [p["mbid"][:8] for p in found] == ["cccc0001"]
