@@ -6,19 +6,15 @@ psycopg2-binary==2.9.12
 python-dotenv==1.2.2
 
 # Download pipeline
-# yt-dlp + spotdl pinned to the live-resolved versions (P1-3). They coexist at
-# these exact versions in the running image, so pinning both IS resolvable (the
-# earlier 'unsolvable conflict' note was about pinning to arbitrary versions).
+# yt-dlp pinned to the live-resolved version (P1-3). The old Tier 3 CLI downloader
+# was retired in B1 (2026-12), lifting its uvicorn<0.24 / setuptools<81 caps.
+# curl-cffi extra: Chrome TLS impersonation (_build_mp3_opts) — was only
+# transitive via the retired Tier 3 downloader, so it must be explicit.
 # yt-dlp ships breaking changes often — bump deliberately via Dependabot PRs.
-yt-dlp[default]==2026.11.23
+yt-dlp[default,curl-cffi]==2026.11.23
 # YouTube PO-token provider plugin; paired with the 2.0.2 HTTP sidecar in Compose.
 bgutil-ytdlp-pot-provider==2.0.2
 ytmusicapi==1.12.4
-spotdl==4.6.0
-# spotdl 4.6.0 still imports pkg_resources (legacy setuptools API) and pins
-# uvicorn<0.24. setuptools>=81 removed pkg_resources. Pin <81 until spotdl
-# upstream migrates to importlib.metadata. Verified: setuptools 80.10.2 works.
-setuptools<81
 
 # Tier 0: direct Spotify CDN streaming (requires Spotify Premium account)
 # PyPI package: https://pypi.org/project/librespot/ (versions 0.0.x)
@@ -34,9 +30,7 @@ SpotiFLAC==0.2.13
 # requires protobuf>=5.0, but librespot requires protobuf==3.20.1. Use base
 # fastapi (no extras) to avoid opentelemetry protobuf conflict.
 fastapi==0.165.0
-# NOTE: uvicorn pinned to 0.23.2 due to spotdl constraint (uvicorn<0.24).
-# Do NOT upgrade uvicorn until spotdl releases a version compatible with uvicorn>=0.24.
-uvicorn[standard]==0.23.2
+uvicorn[standard]>=0.34,<1
 websockets~=14.1
 httpx==0.29.0
 pydantic==2.13.4
@@ -45,7 +39,7 @@ requests==2.34.2
 # Daemon
 APScheduler==3.11.2
 
-# UI — version constrained by spotdl
+# UI
 rich==13.9.4
 
 # Dev tools

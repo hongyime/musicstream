@@ -3,7 +3,7 @@ rate_limiter.py — Per-service rate limiting with exponential backoff, jitter,
 and a circuit breaker for the musicstream daemon.
 
 Services covered (PRD §11):
-  spotify, librespot, youtube, ytmusicapi, spotdl,
+  spotify, librespot, youtube, ytmusicapi,
   musicbrainz, acoustid, listenbrainz, coverart, soundcloud
 """
 
@@ -56,7 +56,6 @@ class ServiceRateLimiter:
         "spotiflac":    ServiceRateConfig(base=5.0,  max=300,  concurrent=2),   # Tier 1: lossless from other services
         "youtube":      ServiceRateConfig(base=4.0,  max=600,  concurrent=3),
         "ytmusicapi":   ServiceRateConfig(base=2.5,  max=300,  concurrent=5),
-        "spotdl":       ServiceRateConfig(base=3.0,  max=180,  concurrent=3),
         "musicbrainz":  ServiceRateConfig(base=1.0,  max=60,   concurrent=1),
         "acoustid":     ServiceRateConfig(base=0.5,  max=30,   concurrent=3),
         "listenbrainz": ServiceRateConfig(base=1.0,  max=60,   concurrent=5),
@@ -290,7 +289,6 @@ _DEFAULT_PROVIDER_CONFIGS: Dict[str, ProviderLimitConfig] = {
     "spotify_api": ProviderLimitConfig(min_gap_s=0.1, max_gap_s=15.0, max_inflight=3),
     "spotify_streaming": ProviderLimitConfig(min_gap_s=0.0, max_gap_s=30.0, max_inflight=1),
     "spotiflac": ProviderLimitConfig(min_gap_s=5.0, max_gap_s=60.0, max_inflight=2),
-    "spotdl": ProviderLimitConfig(min_gap_s=4.5, max_gap_s=60.0, max_inflight=3),
     "soundcloud": ProviderLimitConfig(min_gap_s=1.5, max_gap_s=30.0, max_inflight=2),
     "listenbrainz": ProviderLimitConfig(min_gap_s=1.0, max_gap_s=30.0, max_inflight=5),
     "musicbrainz": ProviderLimitConfig(min_gap_s=1.0, max_gap_s=15.0, max_inflight=1),

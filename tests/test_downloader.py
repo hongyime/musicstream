@@ -25,7 +25,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.networking.impersonate import ImpersonateTarget
 
 # Mock optional integrations before importing downloader.
-for _mod in ("ytmusicapi", "spotdl"):
+for _mod in ("ytmusicapi",):
     sys.modules.setdefault(_mod, MagicMock())
 
 from src.models import Base, DownloadAttempt, Track, TrackStatus  # noqa: E402
@@ -189,7 +189,6 @@ class TestRecordAttempt:
 class TestResolveMethodLabel:
     @pytest.mark.parametrize("tier,path,expected", [
         ("tier2_ytdlp_ytm",     "/tmp/x.mp3",  "ytdlp_ytm"),
-        ("tier3_spotdl",        "/tmp/x.mp3",  "spotdl"),
         ("tier4_ytdlp_youtube", "/tmp/x.mp3",  "ytdlp_yt"),
         ("tier5_ytdlp_soundcloud", "/tmp/x.mp3", "ytdlp_soundcloud"),
     ])
@@ -300,7 +299,6 @@ class TestDownloadTrackIsolation:
 
         # Patch all tiers to raise exceptions
         with patch.object(orch, "_tier2_ytdlp_ytm", side_effect=Exception("tier2 boom")), \
-             patch.object(orch, "_tier3_spotdl",    side_effect=Exception("tier3 boom")), \
              patch.object(orch, "_tier4_ytdlp_youtube", side_effect=Exception("tier4 boom")), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", side_effect=Exception("tier5 boom")):
             result = orch.download_track(track, session)
@@ -315,7 +313,6 @@ class TestDownloadTrackIsolation:
 
         with patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
-             patch.object(orch, "_tier3_spotdl", return_value=None), \
              patch.object(orch, "_tier4_ytdlp_youtube", return_value=None):
             assert orch.download_track(track, session) is False
 
@@ -324,7 +321,6 @@ class TestDownloadTrackIsolation:
         ).filter(DownloadAttempt.method != "pipeline_pass").all()]
         assert methods == [
             "tier2_ytdlp_ytm",
-            "tier3_spotdl",
             "tier4_ytdlp_youtube",
             "tier5_ytdlp_soundcloud",
         ]
@@ -341,12 +337,10 @@ class TestDownloadTrackIsolation:
 
         with patch.object(orch, "_tier2_ytdlp_ytm", side_effect=_challenge), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None) as soundcloud, \
-             patch.object(orch, "_tier3_spotdl", return_value=None) as spotdl, \
              patch.object(orch, "_tier4_ytdlp_youtube", return_value=None) as youtube:
             assert orch.download_track(track, session) is False
 
         soundcloud.assert_called_once_with(track)
-        spotdl.assert_not_called()
         youtube.assert_not_called()
 
 
@@ -390,7 +384,6 @@ class TestSoundCloudCandidateValidation:
         monkeypatch.setenv("TRANSIENT_RETRY_MAX_MINUTES", "120")
 
         with patch.object(orch, "_tier2_ytdlp_ytm", side_effect=OSError("provider offline")), \
-             patch.object(orch, "_tier3_spotdl", side_effect=OSError("provider offline")), \
              patch.object(orch, "_tier4_ytdlp_youtube", side_effect=OSError("provider offline")), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", side_effect=OSError("provider offline")):
             result = orch.download_track(track, session)
@@ -416,7 +409,6 @@ class TestSoundCloudCandidateValidation:
         monkeypatch.setenv("CONTENT_FAILURE_PASSES", "2")
 
         with patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
-             patch.object(orch, "_tier3_spotdl", return_value=None), \
              patch.object(orch, "_tier4_ytdlp_youtube", return_value=None), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None):
             assert orch.download_track(track, session) is False
@@ -529,7 +521,6 @@ class TestSoundCloudCandidateValidation:
         orch._tier1_enabled = False
 
         with patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
-             patch.object(orch, "_tier3_spotdl",    return_value=None), \
              patch.object(orch, "_tier4_ytdlp_youtube", return_value=None), \
              patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None):
             result = orch.download_track(track, session)
@@ -1383,3 +1374,150 @@ class TestTier4DurationValidation:
 
         assert orch._tier4_ytdlp_youtube(track) == str(tmp_path / "candidate.mp3")
         assert len(orch.downloads) == 1
+
+
+# ── B1: pre-download duration filter + single executor / keyset sweep ────────
+
+class TestPreDownloadDurationFilter:
+    """yt-dlp ``match_filter`` must reject wrong-length videos BEFORE download,
+    and those skips must still count toward ``_MAX_CANDIDATE_DURATION_REJECTIONS``."""
+
+    @pytest.fixture(autouse=True)
+    def _cookies_in_cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "cookies.txt").write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    @staticmethod
+    def _orchestrator(tmp_path, video_duration, flat_entries=None):
+        import types
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._fail_tls = types.SimpleNamespace(fail_reason=None, youtube_challenged=False)
+        orch._provider_limiter = MagicMock()
+        orch._build_mp3_opts = lambda stem: {}
+        orch.download_calls = 0
+        orch.bytes_downloaded = 0
+        out = tmp_path / "candidate.mp3"
+
+        def fake_run(opts, action):
+            if opts.get("extract_flat"):
+                return {"entries": flat_entries or []}
+            orch.download_calls += 1
+            info = {"id": "x", "duration": video_duration}
+            # Mirror yt-dlp: a non-None match_filter verdict skips the download.
+            mf = opts.get("match_filter")
+            if mf is not None and mf(info, incomplete=False) is not None:
+                return info
+            out.write_bytes(b"audio")
+            orch.bytes_downloaded += 5
+            return info
+
+        def fake_output_file(stem):
+            return str(out) if out.exists() else None
+
+        orch._run_ytdlp_with_cookie_fallback = fake_run
+        orch._find_output_file = fake_output_file
+        return orch
+
+    def test_tier2_and_tier4_match_filter_rejects_duration_mismatch_before_download(
+        self, session, tmp_path, caplog,
+    ):
+        import logging
+        from src.ingestion.downloader import _MAX_CANDIDATE_DURATION_REJECTIONS
+
+        track = _make_track(session, "spotify:track:b1_prefilter")
+        songs = {
+            "songs": [
+                {"videoId": f"vid-{i}", "title": "Download Test",
+                 "artists": [{"name": "Artist"}], "duration_seconds": 180}
+                for i in range(4)
+            ],
+            "videos": [],
+        }
+        ytm = MagicMock()
+        ytm.search.side_effect = lambda query, filter, limit: songs.get(filter, [])
+
+        orch2 = self._orchestrator(tmp_path, video_duration=7200)
+        with caplog.at_level(logging.WARNING), \
+             patch("src.ingestion.downloader.YTMusic", return_value=ytm):
+            assert orch2._tier2_ytdlp_ytm(track) is None
+        assert orch2.bytes_downloaded == 0, "Tier 2 must not download a 7200s video for a 180s track"
+        assert orch2.download_calls == _MAX_CANDIDATE_DURATION_REJECTIONS
+
+        entries = [
+            {"id": f"vid-{i}", "title": "Download Test", "channel": "Artist", "duration": 180}
+            for i in range(4)
+        ]
+        orch4 = self._orchestrator(tmp_path, video_duration=7200, flat_entries=entries)
+        with caplog.at_level(logging.WARNING):
+            assert orch4._tier4_ytdlp_youtube(track) is None
+        assert orch4.bytes_downloaded == 0, "Tier 4 must not download a 7200s video for a 180s track"
+        assert orch4.download_calls == _MAX_CANDIDATE_DURATION_REJECTIONS
+
+        mismatches = [r for r in caplog.records if "[DURATION_MISMATCH]" in r.getMessage()]
+        assert len(mismatches) == 2 * _MAX_CANDIDATE_DURATION_REJECTIONS
+        assert not (tmp_path / "candidate.mp3").exists()
+
+    def test_match_filter_passes_unknown_duration_to_post_download_check(self, session, tmp_path):
+        track = _make_track(session, "spotify:track:b1_unknown")
+        entries = [{"id": "vid-0", "title": "Download Test", "channel": "Artist", "duration": 180}]
+        orch = self._orchestrator(tmp_path, video_duration=None, flat_entries=entries)
+        # No duration in metadata → filter lets it through; post-download check rejects it.
+        assert orch._tier4_ytdlp_youtube(track) is None
+        assert orch.download_calls == 1
+        assert not (tmp_path / "candidate.mp3").exists()
+
+
+class TestDownloadPendingSweep:
+    def test_download_pending_uses_single_executor_and_keyset_chunks(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+        from src.ingestion import downloader as dl
+
+        eng = create_engine(f"sqlite:///{tmp_path / 'sweep.db'}",
+                            connect_args={"check_same_thread": False, "timeout": 30})
+        Base.metadata.create_all(eng)
+        Session_ = sessionmaker(bind=eng)
+        s = Session_()
+        ids = []
+        for i in range(7):
+            t = Track(spotify_uri=f"spotify:track:b1_sweep_{i}", title="T", artist="A",
+                      status=TrackStatus.PENDING.value)
+            s.add(t)
+            s.flush()
+            ids.append(t.id)
+        s.commit()
+
+        @contextmanager
+        def fake_get_session():
+            inner = Session_()
+            try:
+                yield inner
+            finally:
+                inner.close()
+
+        created = []
+        real_executor = dl.ThreadPoolExecutor
+
+        class CountingExecutor(real_executor):
+            def __init__(self, *a, **kw):
+                created.append(1)
+                super().__init__(*a, **kw)
+
+        seen: list[int] = []
+        monkeypatch.setattr(dl, "ThreadPoolExecutor", CountingExecutor)
+        monkeypatch.setattr(dl, "MAX_CONCURRENT", 2)
+        monkeypatch.setattr(dl, "_PENDING_CHUNK_SIZE", 3, raising=False)
+        monkeypatch.setattr(dl.time, "sleep", lambda *_: None)
+        monkeypatch.setattr("src.db.get_session", fake_get_session)
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch.download_track = lambda track, sess: seen.append(track.id) or True
+
+        try:
+            downloaded, failed = orch.download_pending(s)
+            assert (downloaded, failed) == (7, 0)
+            assert sorted(seen) == sorted(ids), "keyset chunks must drain every pending row"
+            assert len(created) == 1, "one ThreadPoolExecutor per sweep"
+        finally:
+            s.close()
+            eng.dispose()

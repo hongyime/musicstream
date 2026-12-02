@@ -27,7 +27,7 @@ from src.rate_limiter import (
 
 class TestServiceRateLimiterConfigs:
     REQUIRED_SERVICES = {
-        "spotify", "librespot", "spotiflac", "youtube", "ytmusicapi", "spotdl",
+        "spotify", "librespot", "spotiflac", "youtube", "ytmusicapi",
         "soundcloud", "musicbrainz", "acoustid", "listenbrainz", "coverart",
     }
 

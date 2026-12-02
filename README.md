@@ -2,12 +2,12 @@
 > Self-hosted autonomous music pipeline: Spotify → lossless FLAC → tagged, organized library on disk, with ListenBrainz-powered automatic music discovery
 
 ## What it does
-musicstream is a fully self-hosted music pipeline that ingests your entire Spotify library into a PostgreSQL database, downloads every track at the highest available quality (FLAC via SpotiFLAC → MP3 320 via yt-dlp/spotdl), tags each file using MusicBrainz metadata, and organizes the result into a structured library on disk — with new music discovered automatically via ListenBrainz Collaborative Filtering.
+musicstream is a fully self-hosted music pipeline that ingests your entire Spotify library into a PostgreSQL database, downloads every track at the highest available quality (FLAC via SpotiFLAC → MP3 320 via yt-dlp), tags each file using MusicBrainz metadata, and organizes the result into a structured library on disk — with new music discovered automatically via ListenBrainz Collaborative Filtering.
 
 New tracks added to Spotify are downloaded and organized on disk within ~15 minutes of being saved.
 
 ## Features
-- **5-tier download chain**: SpotiFLAC (lossless FLAC from Qobuz/Tidal/Amazon/Deezer) → yt-dlp YTM → spotdl → yt-dlp YouTube → yt-dlp SoundCloud
+- **5-tier download chain**: SpotiFLAC (lossless FLAC from Qobuz/Tidal/Amazon/Deezer) → yt-dlp YTM → yt-dlp YouTube → yt-dlp SoundCloud
 - **Acoustic fingerprinting**: pyacoustid + chromaprint for precise MusicBrainz ID matching
 - **Auto-tagging**: title, artist, album, cover art, track number — Spotify-first, MusicBrainz fills gaps
 - **File integrity checker**: SHA-256 hash verification; missing/corrupt files auto-requeued
@@ -20,7 +20,7 @@ New tracks added to Spotify are downloaded and organized on disk within ~15 minu
 |-------|-----------|
 | Database | PostgreSQL 16 |
 | Primary download | SpotiFLAC 0.2.x (FLAC) |
-| Fallback download | yt-dlp, spotdl (MP3 320) |
+| Fallback download | yt-dlp (MP3 320) |
 | Metadata | spotipy + MusicBrainz WS2 |
 | Fingerprinting | pyacoustid + chromaprint |
 | Tagging | mutagen |
@@ -91,13 +91,9 @@ yt-dlp "ytsearch:{artist} - {title}" \
 **Search Terms**: `"{artist} - {title}"`  
 **Why it works**: YouTube Music has official studio tracks, less likely to have music video versions.
 
-#### Tier 3: spotdl (Spotify Metadata)
-```bash
-spotdl {spotify_url} --output-format mp3
-```
-
-**Search Terms**: Spotify track URL (exact match via Spotify metadata)  
-**Why it works**: Uses Spotify's own metadata to find official audio.
+#### Tier 3: retired
+The spotdl tier was removed in B1 (2026-12): it duplicated Tier 2/4 sources and
+pinned uvicorn<0.24. Tier numbering is kept so `download_method` labels stay stable.
 
 #### Tier 4: YouTube Direct Search
 ```bash
