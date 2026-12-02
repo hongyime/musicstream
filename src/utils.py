@@ -35,11 +35,13 @@ def is_internet_available(host: str = "8.8.8.8", port: int = 53, timeout: float 
     Check if internet connectivity is available by attempting to connect to a reliable host.
     Defaults to Google DNS (8.8.8.8:53).
     """
+    # Per-connection timeout: never mutate socket.setdefaulttimeout(), which
+    # is process-global and would silently cap every other socket (DB,
+    # HTTP clients, yt-dlp) at this probe's timeout.
     try:
-        socket.setdefaulttimeout(timeout)
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect((host, port))
-        return True
-    except (socket.error, Exception):
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
         return False
 
 

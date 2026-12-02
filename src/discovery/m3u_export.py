@@ -99,7 +99,7 @@ def export_weekly_discovery(session, export_dir: Optional[str] = None) -> Option
     week_end = week_start + timedelta(days=7)
 
     rows = (
-        session.query(Track)
+        session.query(Track.file_path, Track.artist, Track.title, Track.duration_ms)
         .join(LbRecommendation, LbRecommendation.track_id == Track.id)
         .filter(
             LbRecommendation.status == "ingested",
@@ -109,13 +109,14 @@ def export_weekly_discovery(session, export_dir: Optional[str] = None) -> Option
             Track.file_path.isnot(None),
             Track.blocked.is_(False),
         )
-        .all()
+        .order_by(Track.id)
+        .yield_per(500)
     )
 
     entries = [
-        (t.file_path, t.artist, t.title, t.duration_ms)
-        for t in rows
-        if t.file_path
+        (file_path, artist, title, duration_ms)
+        for file_path, artist, title, duration_ms in rows
+        if file_path
     ]
     return export_playlist(f"Discovered Y{iso_year} W{week}", entries, export_dir=export_dir)
 
@@ -125,27 +126,33 @@ def backfill_all_playlists(session, export_dir: Optional[str] = None) -> list[Pa
     tracks (§W3 T15 — covers existing Spotify playlists too). Blocked tracks
     are excluded (V7); sources with zero eligible tracks are skipped.
     """
-    from src.models import Source, TrackStatus
+    from itertools import groupby
+
+    from src.models import Source, Track, TrackStatus, track_sources
 
     exported: list[Path] = []
-    sources = session.query(Source).all()
-
-    for source in sources:
-        tracks = [
-            t
-            for t in source.tracks
-            if t.status == TrackStatus.DOWNLOADED.value
-            and t.file_path
-            and not t.blocked
-        ]
-        if not tracks:
-            continue
-
-        out = export_playlist(
-            source.name,
-            [(t.file_path, t.artist, t.title, t.duration_ms) for t in tracks],
-            export_dir=export_dir,
+    # One streamed, narrow query instead of loading every Source and then
+    # lazy-loading each one's full Track list (thousands of sources).
+    rows = (
+        session.query(
+            Source.id, Source.name,
+            Track.file_path, Track.artist, Track.title, Track.duration_ms,
         )
+        .join(track_sources, track_sources.c.source_id == Source.id)
+        .join(Track, Track.id == track_sources.c.track_id)
+        .filter(
+            Track.status == TrackStatus.DOWNLOADED.value,
+            Track.file_path.isnot(None),
+            Track.file_path != "",
+            Track.blocked.is_(False),
+        )
+        .order_by(Source.id, Track.id)
+        .yield_per(500)
+    )
+
+    for (_source_id, source_name), group in groupby(rows, key=lambda r: (r[0], r[1])):
+        entries = [(r[2], r[3], r[4], r[5]) for r in group]
+        out = export_playlist(source_name, entries, export_dir=export_dir)
         if out is not None:
             exported.append(out)
 

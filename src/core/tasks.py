@@ -22,6 +22,9 @@ logger = logging.getLogger("musicstream.daemon")
 
 _SPOTIFY_TASK_LOCK = threading.Lock()
 _DOWNLOAD_PIPELINE_LOCK = threading.Lock()
+# DaemonRun ids of pipelines currently holding _DOWNLOAD_PIPELINE_LOCK; never
+# closed as "interrupted" by _close_orphaned_runs().
+_ACTIVE_RUN_IDS: set[int] = set()
 _BACKUP_LOCK = threading.Lock()
 _BACKUP_VERIFY_LOCK = threading.Lock()
 _DOWNLOAD_ATTEMPT_PRUNE_LOCK = threading.Lock()
@@ -648,12 +651,37 @@ def _log_burn_rate() -> None:
         logger.warning("Burn-rate logging failed: %s", exc)
 
 
-def download_pipeline(run_id: Optional[int] = None) -> tuple[int, int]:
-    """Run the download pipeline for all pending tracks. Returns (downloaded, failed)."""
+def download_pipeline(
+    run_id: Optional[int] = None, *, run_type: Optional[str] = None,
+) -> tuple[int, int]:
+    """Run the download pipeline for all pending tracks. Returns (downloaded, failed).
+
+    With ``run_type`` (and no ``run_id``) the pipeline records its own
+    DaemonRun — but only AFTER winning the lock, so an overlapping trigger
+    neither creates a phantom run nor closes the live one as interrupted.
+    """
     # Startup runs outside APScheduler's per-job max_instances protection.
     if not _DOWNLOAD_PIPELINE_LOCK.acquire(blocking=False):
         logger.info("Download pipeline skipped: another pipeline is already running.")
         return 0, 0
+    owns_run = run_id is None and run_type is not None
+    try:
+        if owns_run and run_type is not None:
+            run_id = _record_run_start(run_type)
+        if run_id is not None:
+            _ACTIVE_RUN_IDS.add(run_id)
+        downloaded, failed = _run_download_pipeline(run_id)
+        if owns_run:
+            _record_run_complete(run_id=run_id, downloaded=downloaded, failed=failed)
+        return downloaded, failed
+    finally:
+        if run_id is not None:
+            _ACTIVE_RUN_IDS.discard(run_id)
+        _DOWNLOAD_PIPELINE_LOCK.release()
+
+
+def _run_download_pipeline(run_id: Optional[int]) -> tuple[int, int]:
+    """Pipeline body; caller holds _DOWNLOAD_PIPELINE_LOCK."""
     try:
         logger.info("Running download pipeline…")
         # P0-1 (defense-in-depth): clear rows stranded in DOWNLOADING by a
@@ -710,8 +738,6 @@ def download_pipeline(run_id: Optional[int] = None) -> tuple[int, int]:
     except Exception as exc:
         logger.error("Download pipeline failed: %s", exc, exc_info=True)
         return 0, 0
-    finally:
-        _DOWNLOAD_PIPELINE_LOCK.release()
 
 def listenbrainz_discovery() -> None:
     """Run ListenBrainz discovery and export the m3u portable playlist."""
@@ -767,25 +793,27 @@ def orphan_file_inventory(
     def path_key(value: str | os.PathLike[str]) -> str:
         return os.path.normcase(os.path.abspath(os.fspath(value)))
 
-    with get_session() as session:
-        rows = session.query(Track.id, Track.status, Track.file_path).filter(
-            Track.file_path.isnot(None), Track.file_path != "",
-        ).all()
-
     referenced_paths: set[str] = set()
     missing_file_count = 0
     missing_file_samples: list[dict[str, Any]] = []
-    for track_id, status, stored_path in rows:
-        stored_path = str(stored_path)
-        referenced_paths.add(path_key(stored_path))
-        if not Path(stored_path).is_file():
-            missing_file_count += 1
-            if len(missing_file_samples) < sample_limit:
-                missing_file_samples.append({
-                    "track_id": track_id,
-                    "status": status,
-                    "file_path": stored_path,
-                })
+    with get_session() as session:
+        rows = (
+            session.query(Track.id, Track.status, Track.file_path)
+            .filter(Track.file_path.isnot(None), Track.file_path != "")
+            .order_by(Track.id)
+            .yield_per(500)
+        )
+        for track_id, status, stored_path in rows:
+            stored_path = str(stored_path)
+            referenced_paths.add(path_key(stored_path))
+            if not Path(stored_path).is_file():
+                missing_file_count += 1
+                if len(missing_file_samples) < sample_limit:
+                    missing_file_samples.append({
+                        "track_id": track_id,
+                        "status": status,
+                        "file_path": stored_path,
+                    })
 
     orphan_file_count = 0
     orphan_file_samples: list[str] = []
@@ -1006,26 +1034,40 @@ def cleanup_orphans(*, dry_run: bool = True, min_age_hours: int = 24) -> dict[st
     cutoff = time.time() - min_age_hours * 3600
     root_key = root.resolve()
     with get_session() as session:
-        rows = session.query(Track).filter(Track.file_path.isnot(None), Track.file_path != "").all()
-        referenced = {str(Path(track.file_path).resolve()) for track in rows if track.file_path}
-        for track in rows:
-            path = track.file_path
+        # Stream narrow tuples; full Track rows for every file drove peak RSS.
+        rows = (
+            session.query(Track.id, Track.file_path, Track.blocked)
+            .filter(Track.file_path.isnot(None), Track.file_path != "")
+            .order_by(Track.id)
+            .yield_per(500)
+        )
+        referenced: set[str] = set()
+        requeue_ids: list[int] = []
+        for track_id, path, blocked in rows:
             if not path:
                 continue
             candidate = Path(path)
+            referenced.add(str(candidate.resolve()))
             if _managed_regular_file(candidate, root_key):
                 continue
             if candidate.exists() and not _is_managed_path(candidate, root_key):
                 result["preserved_outside_media"].append(path)
                 result["skipped"] += 1
                 continue
-            if track.blocked or candidate.exists():
+            if blocked or candidate.exists():
                 continue
             result["requeued"] += 1
-            if not dry_run:
-                track.status = TrackStatus.PENDING.value
-                track.file_path = None
-                track.file_sha256 = None
+            requeue_ids.append(track_id)
+
+        if not dry_run:
+            from sqlalchemy import update
+
+            for start in range(0, len(requeue_ids), 500):
+                session.execute(
+                    update(Track)
+                    .where(Track.id.in_(requeue_ids[start:start + 500]))
+                    .values(status=TrackStatus.PENDING.value, file_path=None, file_sha256=None)
+                )
 
         for directory, subdirectories, filenames in os.walk(root, followlinks=False):
             subdirectories[:] = [name for name in subdirectories if not (Path(directory) / name).is_symlink()]
@@ -1390,13 +1432,10 @@ def full_download_pipeline() -> None:
     if DISABLE_DOWNLOADS:
         logger.info("Downloads disabled - skipping download pipeline")
         return
-    run_id = _record_run_start("scheduled")
     try:
-        downloaded, failed = download_pipeline(run_id=run_id)
-        _record_run_complete(run_id=run_id, downloaded=downloaded, failed=failed)
+        download_pipeline(run_type="scheduled")
     except Exception as exc:
         logger.error("Full download pipeline error: %s", exc, exc_info=True)
-        _record_run_complete(run_id=run_id, notes=f"error: {exc}")
 
 def full_integrity_check() -> None:
     integrity_check()
@@ -1751,12 +1790,14 @@ def _close_orphaned_runs(session, stale_after_seconds: int = 3600) -> int:
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
     now = datetime.now(timezone.utc)
     try:
-        stale = (
+        query = (
             session.query(DaemonRun)
             .filter(DaemonRun.completed_at.is_(None))
             .filter(DaemonRun.started_at < cutoff)
-            .all()
         )
+        if _ACTIVE_RUN_IDS:
+            query = query.filter(DaemonRun.id.notin_(list(_ACTIVE_RUN_IDS)))
+        stale = query.all()
         for run in stale:
             run.completed_at = now
             run.notes = (run.notes + " | " if run.notes else "") + "interrupted"

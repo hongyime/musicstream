@@ -366,8 +366,6 @@ async def _background_startup():
         reset_n = await asyncio.to_thread(tasks.reset_orphaned_downloads, True)
         logger.info("Boot orphan-reset: %d stranded DOWNLOADING row(s) -> PENDING", reset_n)
 
-        run_id = await asyncio.to_thread(tasks._record_run_start, "startup")
-
         logger.info("Step 3/9: Starting APScheduler...")
         _register_scheduler_jobs()
         scheduler.start()
@@ -427,8 +425,9 @@ async def _background_startup():
         _lb_task.add_done_callback(_background_tasks.discard)
 
         logger.info("Step 9/9: Running download pipeline…")
-        dl, fail = await asyncio.to_thread(tasks.download_pipeline, run_id=run_id)
-        await asyncio.to_thread(tasks._record_run_complete, run_id=run_id, downloaded=dl, failed=fail)
+        # The pipeline records its own "startup" DaemonRun once it holds the
+        # lock, so an overlapping scheduled tick cannot orphan it.
+        await asyncio.to_thread(tasks.download_pipeline, run_type="startup")
 
         logger.info("Daemon fully initialised. Scheduler running.")
     except Exception as exc:

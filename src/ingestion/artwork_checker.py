@@ -204,20 +204,27 @@ def generate_folder_jpgs(mode: str = "missing", limit: int = 10, dry_run: bool =
     try:
         with get_session() as session:
             # Find all downloaded tracks
-            tracks = session.query(Track).filter(
-                Track.status == TrackStatus.DOWNLOADED.value,
-                Track.file_path.isnot(None)
-            ).all()
-            
+            # Stream file paths only — loading full Track rows for every
+            # downloaded track drove the daemon's peak RSS.
+            paths = (
+                session.query(Track.file_path)
+                .filter(
+                    Track.status == TrackStatus.DOWNLOADED.value,
+                    Track.file_path.isnot(None),
+                )
+                .order_by(Track.id)
+                .yield_per(500)
+            )
+
             # Map directory -> sample file path
-            album_dirs = {}
-            for track in tracks:
-                if not track.file_path:
+            album_dirs: dict[str, str] = {}
+            for (file_path,) in paths:
+                if not file_path:
                     continue
                 try:
-                    directory = str(Path(track.file_path).parent)
+                    directory = str(Path(file_path).parent)
                     if directory not in album_dirs:
-                        album_dirs[directory] = track.file_path
+                        album_dirs[directory] = file_path
                 except Exception:
                     pass
             
