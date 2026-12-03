@@ -79,9 +79,13 @@ RUN groupadd --gid 1000 musicstream \
 
 # Install Python dependencies as root (needed for system site-packages),
 # then transfer ownership of /app to the runtime user.
-COPY requirements.txt .
+COPY requirements.txt requirements-nodeps.txt ./
+# librespot's generated protobuf code predates protobuf 4; the pure-Python
+# backend runs it on the patched protobuf pinned in requirements.txt.
+ENV PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 RUN sed '/^# Dev tools/,$d' requirements.txt > /tmp/runtime-requirements.txt \
     && pip install --no-cache-dir -r /tmp/runtime-requirements.txt \
+    && pip install --no-cache-dir --no-deps -r requirements-nodeps.txt \
     && pip install --no-cache-dir yt-dlp-ejs==0.8.0 \
     # yt-dlp breaks against YouTube changes every few weeks — always build
     # with the freshest release, not whatever requirements.txt pinned.

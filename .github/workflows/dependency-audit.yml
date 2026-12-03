@@ -9,6 +9,7 @@ on:
     branches: [main, master]
     paths:
       - "requirements.txt"
+      - "requirements-nodeps.txt"
       - "frontend/package.json"
       - "frontend/package-lock.json"
       - ".github/workflows/dependency-audit.yml"
@@ -16,6 +17,7 @@ on:
     branches: [main, master]
     paths:
       - "requirements.txt"
+      - "requirements-nodeps.txt"
       - "frontend/package.json"
       - "frontend/package-lock.json"
   schedule:
@@ -40,8 +42,12 @@ jobs:
 
       - name: Run pip-audit
         run: |
+          # Audit what is actually installed: `pip-audit -r` would resolve
+          # librespot's declared protobuf==3.20.1 pin, which is overridden.
           python -m pip install --upgrade pip pip-audit
-          pip-audit -r requirements.txt --strict
+          pip install -r requirements.txt
+          pip install --no-deps -r requirements-nodeps.txt
+          pip-audit --strict
 
   npm-audit:
     name: npm audit
