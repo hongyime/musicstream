@@ -24,7 +24,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
@@ -71,24 +71,54 @@ def _index_disk(media_root: Path) -> tuple[DiskIndex, list[Path]]:
     return index, orphans
 
 
-def _verify_candidate(path: str, track: Track) -> bool:
-    """Readable audio, plausible size, expected length, and tags (if present) agree."""
+class _Probe(NamedTuple):
+    """What verification needs from a file; ``None`` probe = not adoptable."""
+    length_s: float
+    title: Optional[str]
+    artist: Optional[str]
+
+
+ProbeCache = dict[str, Optional[_Probe]]
+
+
+def _probe(path: str) -> Optional[_Probe]:
     try:
         if os.path.getsize(path) < _ADOPT_MIN_BYTES:
-            return False
+            return None
         import mutagen
         audio = mutagen.File(path, easy=True)
     except Exception:  # noqa: BLE001 — unreadable means "not adoptable"
-        return False
+        return None
     if audio is None or getattr(audio, "info", None) is None:
+        return None
+    tags = audio.tags or {}
+
+    def first(key: str) -> Optional[str]:
+        values = tags.get(key) if hasattr(tags, "get") else None
+        return str(values[0]) if values else None
+
+    return _Probe(float(audio.info.length), first("title"), first("artist"))
+
+
+def _verify_candidate(path: str, track: Track, cache: Optional[ProbeCache] = None) -> bool:
+    """Readable audio, plausible size, expected length, and tags (if present) agree.
+
+    Each file is probed once per run: hundreds of pending tracks can share a
+    title with the same compilation files, and mutagen may read a whole MP3
+    to measure its length (2026-12-04: 132 GB read in 7.5 h without this)."""
+    if cache is None:
+        probe = _probe(path)
+    elif path in cache:
+        probe = cache[path]
+    else:
+        probe = cache[path] = _probe(path)
+    if probe is None:
         return False
     if track.duration_ms:
-        if abs(float(audio.info.length) - track.duration_ms / 1000.0) > _ADOPT_DURATION_TOLERANCE_S:
+        if abs(probe.length_s - track.duration_ms / 1000.0) > _ADOPT_DURATION_TOLERANCE_S:
             return False
-    tags = audio.tags or {}
-    for key, expected in (("title", track.title), ("artist", track.artist)):
-        values = tags.get(key) if hasattr(tags, "get") else None
-        if values and not _loose_match(str(values[0]), expected):
+    for value, expected in ((probe.title, track.title), (probe.artist, track.artist)):
+        if value and not _loose_match(value, expected):
             return False
     return True
 
@@ -154,6 +184,7 @@ def reconcile_disk(
     claimed = _owned_paths(session, index)
     would_link = linked = rejected = 0
     scanned = 0
+    probes: ProbeCache = {}  # bounded by the unowned paths in the disk index
 
     for chunk in _unlinked_chunks(session, chunk_size):
         for track in chunk:
@@ -162,7 +193,7 @@ def reconcile_disk(
                 for path in index.get(key, ()):
                     if path in claimed:
                         continue
-                    if not _verify_candidate(path, track):
+                    if not _verify_candidate(path, track, probes):
                         rejected += 1
                         continue
                     if not dry_run and _owned_now(session, path):
