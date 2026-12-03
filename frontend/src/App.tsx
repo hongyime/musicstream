@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { 
   LayoutDashboard, 
@@ -21,7 +21,12 @@ import { StatusBadge } from './components/StatusBadge';
 import { Button } from './components/Button';
 import { TokenPrompt } from './components/TokenPrompt';
 import { ArtworkCard } from './components/ArtworkCard';
-import { musicstreamService, type BackgroundJob, type Track, type LibraryItem } from './services/api';
+import { DeepHealthPanel } from './components/DeepHealthPanel';
+import { LibraryView } from './components/LibraryView';
+import { OperationsPanel } from './components/OperationsPanel';
+import { InlineConfirm, InlineToast } from './components/InlineToast';
+import { useInlineToast } from './hooks/useInlineToast';
+import { musicstreamService, type Track } from './services/api';
 import { useHealthWS, type ServiceHealth } from './hooks/useHealthWS';
 
 interface MetricItem {
@@ -37,6 +42,8 @@ function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const queryClient = useQueryClient();
   const { healthData, isConnected } = useHealthWS();
+  const { toast, show: showToast } = useInlineToast();
+  const [confirmReset, setConfirmReset] = useState(false);
 
   // Queries
   const { data: stats, isLoading: isStatsLoading } = useQuery({
@@ -73,8 +80,9 @@ function App() {
 
   const integrityMutation = useMutation({
     mutationFn: musicstreamService.runIntegrityCheck,
+    onError: (error: Error) => showToast(`Integrity check failed: ${error.message}`, 'error'),
     onSuccess: () => {
-      alert('Integrity check started in background. This will restore the status of your existing MP3s.');
+      showToast('Integrity check started in background. This will restore the status of your existing MP3s.');
       queryClient.invalidateQueries({ queryKey: ['stats'] });
     },
   });
@@ -250,6 +258,8 @@ function App() {
                   </div>
                 </div>
                 
+                <DeepHealthPanel />
+
                 <div className="flex-1">
                   <ArtworkCard />
                 </div>
@@ -271,17 +281,20 @@ function App() {
                   variant="danger" 
                   size="sm" 
                   icon={<RotateCcw size={14} />}
-                  onClick={() => {
-                    if (confirm('Reset all failed tracks to pending?')) {
-                      resetFailedMutation.mutate();
-                    }
-                  }}
+                  onClick={() => setConfirmReset(true)}
                   isLoading={resetFailedMutation.isPending}
                 >
                   Reset All Failed
                 </Button>
               )}
             </div>
+            {activeTab === 'failed' && confirmReset && (
+              <InlineConfirm
+                prompt="Reset all failed tracks to pending?"
+                onConfirm={() => { resetFailedMutation.mutate(); setConfirmReset(false); }}
+                onCancel={() => setConfirmReset(false)}
+              />
+            )}
             <DataTable<Track> 
               data={tracks ?? []}
               isLoading={isTracksLoading}
@@ -375,6 +388,7 @@ function App() {
                     Run Integrity Check
                   </Button>
                 </div>
+                <div className="mt-3"><InlineToast toast={toast} /></div>
               </div>
 
               <OperationsPanel />
@@ -438,179 +452,3 @@ function App() {
 }
 
 export default App;
-
-function OperationsPanel() {
-  const queryClient = useQueryClient();
-  const { data: burnRate } = useQuery({
-    queryKey: ['burn-rate'], queryFn: musicstreamService.getBurnRate, refetchInterval: 5000,
-  });
-  const { data: jobs } = useQuery({
-    queryKey: ['jobs'], queryFn: musicstreamService.getJobs, refetchInterval: 3000,
-  });
-  const action = useMutation({
-    mutationFn: ({ run }: { run: () => Promise<unknown> }) => run(),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
-  });
-  const operations: { label: string; run: () => Promise<unknown>; confirm?: string }[] = [
-    { label: 'Sync', run: musicstreamService.sync },
-    { label: 'Full backfill', run: musicstreamService.fullBackfill, confirm: 'Run the full Spotify backfill? This can take a long time.' },
-    { label: 'Saved albums', run: musicstreamService.savedAlbumsSync },
-    { label: 'Followed artists', run: musicstreamService.followedArtistsSync },
-    { label: 'Liked artists', run: musicstreamService.likedArtistsExpand },
-    { label: 'Integrity', run: musicstreamService.runIntegrityCheck, confirm: 'Run a full integrity scan in the background?' },
-    { label: 'Backup', run: musicstreamService.backup },
-    { label: 'Requeue stale', run: musicstreamService.requeueStale, confirm: 'Requeue stale downloading tracks?' },
-    { label: 'Reset failed', run: musicstreamService.resetFailed, confirm: 'Reset all failed tracks to pending?' },
-    { label: 'Upgrade pass', run: musicstreamService.upgradePass, confirm: 'Requeue eligible downloads for the quality upgrade pass?' },
-    { label: 'Discover weekly', run: musicstreamService.discoverWeekly },
-    { label: 'Validate metadata', run: musicstreamService.validateInvalidTracks },
-    { label: 'Inspect orphans', run: musicstreamService.cleanupOrphansDryRun },
-    { label: 'Inspect invalid', run: musicstreamService.cleanupInvalidTracksDryRun },
-  ];
-  const run = (operation: typeof operations[number]) => {
-    if (!operation.confirm || confirm(operation.confirm)) action.mutate(operation);
-  };
-
-  return (
-    <div className="pt-6 border-t border-border space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm uppercase tracking-widest text-muted font-bold">Operations</h3>
-          <p className="text-xs text-secondary mt-1">
-            {burnRate ? `${burnRate.rate_per_hour_recent}/hr recent · ${burnRate.rate_per_hour_24h_avg}/hr (24h) · ETA ${burnRate.eta_days_at_24h_rate ?? '—'} days` : 'Loading live burn rate…'}
-          </p>
-        </div>
-        {action.error && <span className="text-xs text-error">{action.error.message}</span>}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {operations.map((operation) => (
-          <Button key={operation.label} variant="ghost" size="sm" onClick={() => run(operation)} isLoading={action.isPending}>
-            {operation.label}
-          </Button>
-        ))}
-      </div>
-      <div className="space-y-1 text-xs">
-        {(jobs?.items ?? []).slice(0, 8).map((job: BackgroundJob) => (
-          <div key={job.job_id} className="flex gap-2 border-t border-border/50 pt-1">
-            <span className="font-mono text-muted">{job.kind}</span>
-            <span className={job.status === 'failed' ? 'text-error' : 'text-secondary'}>{job.status}</span>
-            {job.error && <span className="text-error truncate">{job.error}</span>}
-          </div>
-        ))}
-        {!jobs?.items.length && <span className="text-muted">No manual jobs yet.</span>}
-      </div>
-    </div>
-  );
-}
-
-
-// ── §W3 T24/T25: Library browse/search ───────────────────────────────────────
-
-function LibraryView() {
-  const queryClient = useQueryClient();
-  const [q, setQ] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
-  const [fmt, setFmt] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [page, setPage] = useState(1);
-  const pageSize = 50;
-
-  // Debounce the search box so typing doesn't hammer the API.
-  useEffect(() => {
-    const t = setTimeout(() => { setDebouncedQ(q); setPage(1); }, 300);
-    return () => clearTimeout(t);
-  }, [q]);
-
-  const { data, isLoading } = useQuery({
-    queryKey: ['library', debouncedQ, fmt, statusFilter, page],
-    queryFn: () =>
-      musicstreamService.getLibrary({
-        q: debouncedQ || undefined,
-        format: fmt || undefined,
-        status: statusFilter || undefined,
-        page,
-        page_size: pageSize,
-      }),
-    placeholderData: (prev) => prev,
-  });
-
-  const unblockMut = useMutation({
-    mutationFn: (id: number) => musicstreamService.unblockTrack(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['library'] }),
-  });
-
-  const total = data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search title / artist / album…"
-          className="flex-1 min-w-[220px] bg-white/5 border border-border rounded-lg px-4 py-2 text-sm text-primary placeholder:text-muted focus:outline-none focus:border-success/40"
-        />
-        <select
-          value={fmt}
-          onChange={(e) => { setFmt(e.target.value); setPage(1); }}
-          className="bg-white/5 border border-border rounded-lg px-3 py-2 text-sm text-secondary"
-        >
-          <option value="">All formats</option>
-          <option value="mp3">MP3</option>
-          <option value="flac">FLAC</option>
-        </select>
-        <select
-          value={statusFilter}
-          onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-          className="bg-white/5 border border-border rounded-lg px-3 py-2 text-sm text-secondary"
-        >
-          <option value="">All statuses</option>
-          <option value="downloaded">Downloaded</option>
-          <option value="pending">Pending</option>
-          <option value="failed">Failed</option>
-        </select>
-      </div>
-
-      <DataTable<LibraryItem>
-        data={data?.items ?? []}
-        isLoading={isLoading}
-        columns={[
-          { header: 'Title', accessor: 'title', className: 'text-primary font-medium' },
-          { header: 'Artist', accessor: 'artist' },
-          { header: 'Album', accessor: (r: LibraryItem) => r.album ?? '-' },
-          {
-            header: 'Format', accessor: (r: LibraryItem) =>
-              <span className="uppercase text-xs opacity-70">{r.format ?? '-'}</span>,
-          },
-          { header: 'Status', accessor: (r: LibraryItem) =>
-            <StatusBadge label={r.status} status={r.status === 'downloaded' ? 'online' : r.status === 'failed' ? 'offline' : 'idle'} /> },
-          { header: '', accessor: (r: LibraryItem) =>
-            r.blocked
-              ? (
-                <span className="flex items-center gap-2">
-                  <span className="text-[10px] uppercase tracking-widest text-error font-bold">Blocked</span>
-                  <Button variant="ghost" size="sm" onClick={() => unblockMut.mutate(r.id)} disabled={unblockMut.isPending}>Unblock</Button>
-                </span>
-              )
-              : null },
-        ]}
-        maxHeight="calc(100vh - 320px)"
-        emptyMessage={debouncedQ ? `No results for "${debouncedQ}"` : 'Library is empty.'}
-      />
-
-      <div className="flex items-center justify-between text-xs text-muted px-1">
-        <span>{total.toLocaleString()} track(s)</span>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page <= 1}>
-            Prev
-          </Button>
-          <span className="font-mono">{page} / {totalPages}</span>
-          <Button variant="ghost" size="sm" onClick={() => setPage((p) => Math.min(totalPages, p + 1))} disabled={page >= totalPages}>
-            Next
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}

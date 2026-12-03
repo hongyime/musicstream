@@ -126,6 +126,35 @@ async function fetchRaw<T>(url: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export interface ProviderLimiterMetrics {
+  backoff_remaining_s?: number;
+  signal_ratio?: number;
+  request_count?: number;
+  [key: string]: unknown;
+}
+
+export interface DeepHealth {
+  status: 'ok' | 'degraded';
+  reasons: string[];
+  db?: boolean;
+  scheduler_running?: boolean;
+  last_run_age_seconds?: number | null;
+  media_ready?: boolean;
+  spotify_token?: { present: boolean; hours_left: number | null; expired: boolean; error?: string };
+  spotify_api_auth_failed?: boolean;
+  provider_limiter?: { enabled: boolean; mode: string; window_s: number; providers: Record<string, ProviderLimiterMetrics> };
+}
+
+/** /health/deep answers 200 when healthy and 503 with the same body when
+ *  degraded; both are a valid reading, so only other statuses are errors. */
+export async function getDeepHealth(): Promise<DeepHealth> {
+  const response = await fetch('/health/deep');
+  if (response.status !== 200 && response.status !== 503) {
+    throw new Error(`HTTP error! status: ${response.status}`);
+  }
+  return (await response.json()) as DeepHealth;
+}
+
 export interface BackgroundJob {
   job_id: string;
   kind: string;

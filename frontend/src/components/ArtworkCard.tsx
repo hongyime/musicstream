@@ -4,9 +4,12 @@ import { Image, ExternalLink, RefreshCw } from 'lucide-react';
 import { musicstreamService } from '../services/api';
 import { Button } from './Button';
 import { StatusBadge } from './StatusBadge';
+import { InlineToast } from './InlineToast';
+import { useInlineToast } from '../hooks/useInlineToast';
 
 export const ArtworkCard: React.FC = () => {
   const queryClient = useQueryClient();
+  const { toast, show } = useInlineToast();
 
   const { data: report, isLoading } = useQuery({
     queryKey: ['artworkReport'],
@@ -16,11 +19,11 @@ export const ArtworkCard: React.FC = () => {
   const refreshMutation = useMutation({
     mutationFn: () => musicstreamService.refreshArtwork('missing', 10, 0),
     onSuccess: () => {
-      alert('Artwork refresh triggered successfully.');
+      show('Artwork refresh triggered successfully.');
       queryClient.invalidateQueries({ queryKey: ['artworkReport'] });
     },
     onError: (error: Error) => {
-      alert(`Failed to trigger artwork refresh: ${error.message}`);
+      show(`Failed to trigger artwork refresh: ${error.message}`, 'error');
     }
   });
 
@@ -71,6 +74,8 @@ export const ArtworkCard: React.FC = () => {
           <div className="text-sm text-error">Failed to load report.</div>
         )}
       </div>
+
+      <InlineToast toast={toast} />
 
       <div className="pt-4 border-t border-white/10 flex items-center justify-between mt-auto">
         <a 
