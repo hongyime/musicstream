@@ -1344,18 +1344,26 @@ def upgrade_pass_endpoint():
     except Exception as e:
         return ApiResponse(error=str(e))
 
+_RECONCILE_LOCK = threading.Lock()
+
+
 @app.post("/api/musicstream/reconcile-disk", dependencies=[Depends(require_auth)])
 def reconcile_disk_endpoint(dry_run: bool = True):
     """E: link valid unowned files on disk to file-less tracks and drop
-    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports."""
+    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
+    One run at a time: concurrent applies could link one file to two tracks."""
     from src.db import get_session
     from src.services import reconcile
+    if not _RECONCILE_LOCK.acquire(blocking=False):
+        return ApiResponse(error="A disk reconcile is already running; try again when it finishes.")
     try:
         with get_session() as session:
             report = reconcile.reconcile_disk(session, str(MEDIA_DIR), dry_run=dry_run)
             return ApiResponse(data=report)
     except Exception as e:
         return ApiResponse(error=str(e))
+    finally:
+        _RECONCILE_LOCK.release()
 
 @app.post("/api/musicstream/discover-weekly", dependencies=[Depends(require_auth)])
 def discover_weekly_endpoint():

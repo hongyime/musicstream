@@ -297,6 +297,10 @@ class SpotifyScraper:
             if source.source_type == SourceType.PLAYLIST.value
         ]
         listed_snapshots: dict[str, Optional[str]] = {}
+        # Close the read transaction before any Spotify call (94bf512): the
+        # listing can page and back off for minutes. expire_on_commit=False
+        # keeps the loaded Sources usable.
+        session.commit()
 
         # Discover playlists added since the last full backfill. Troi creates a
         # new playlist each cycle, and incremental_sync otherwise only visits

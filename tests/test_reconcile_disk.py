@@ -126,3 +126,28 @@ def test_reconcile_disk_endpoint_defaults_to_dry_run(monkeypatch, tmp_path):
     assert seen == {"media_root": str(tmp_path), "dry_run": True}
     route = next(r for r in daemon.app.routes if getattr(r, "path", "") == "/api/musicstream/reconcile-disk")
     assert "POST" in route.methods
+
+
+def test_downloading_tracks_are_never_adopted(session, library):
+    from src.services.reconcile import reconcile_disk
+
+    t = session.get(Track, library["good_id"])
+    t.status = TrackStatus.DOWNLOADING.value
+    session.commit()
+    report = reconcile_disk(session, str(library["media"]), dry_run=False)
+    session.expire_all()
+    assert report["linked"] == 0
+    assert session.get(Track, library["good_id"]).file_path is None
+
+
+def test_reconcile_endpoint_rejects_concurrent_runs(monkeypatch):
+    import os
+    os.environ.setdefault("SKIP_BACKGROUND_STARTUP", "1")
+    import src.daemon as daemon
+
+    assert daemon._RECONCILE_LOCK.acquire(blocking=False)
+    try:
+        resp = daemon.reconcile_disk_endpoint(dry_run=False)
+    finally:
+        daemon._RECONCILE_LOCK.release()
+    assert resp.data is None and "already running" in resp.error

@@ -97,6 +97,7 @@ def test_incremental_sync_skips_meta_for_matching_snapshots(session, monkeypatch
     )
     monkeypatch.setattr(scraper, "get_liked_songs", lambda: [])
 
+    session.expire_on_commit = False  # match src.db.get_session_factory()
     with query_counter(session.get_bind()) as queries:
         scraper.incremental_sync(session)
 
@@ -132,3 +133,19 @@ def test_liked_artists_expand_bounds_tracks_calls(session, monkeypatch) -> None:
 
     assert result["artists_expanded"] == 5
     assert scraper._sp.tracks.call_count <= 5
+
+
+def test_incremental_sync_does_not_hold_a_transaction_during_spotify_calls(session, monkeypatch) -> None:
+    session.add(Source(spotify_id="pl-x", name="X", source_type=SourceType.PLAYLIST.value, snapshot_id="s"))
+    session.commit()
+    scraper = SpotifyScraper("test-client")
+    seen: list[bool] = []
+
+    def listing():
+        seen.append(session.in_transaction())
+        return [{"id": "pl-x", "name": "X", "snapshot_id": "s"}]
+
+    monkeypatch.setattr(scraper, "get_all_playlists", listing)
+    monkeypatch.setattr(scraper, "get_liked_songs", lambda: [])
+    scraper.incremental_sync(session)
+    assert seen == [False], "DB transaction left open across the /me/playlists call"

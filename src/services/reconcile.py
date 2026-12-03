@@ -102,7 +102,13 @@ def _unlinked_chunks(session: Session, chunk_size: int):
             select(Track)
             .options(load_only(Track.id, Track.title, Track.artist, Track.album_artist,
                                Track.duration_ms, Track.download_method, Track.status))
-            .where(Track.id > last_id, Track.file_path.is_(None), Track.blocked.is_(False))
+            .where(
+                Track.id > last_id,
+                Track.file_path.is_(None),
+                Track.blocked.is_(False),
+                # A worker may be about to file its own download for this row.
+                Track.status != TrackStatus.DOWNLOADING.value,
+            )
             .order_by(Track.id)
             .limit(chunk_size)
         ))
