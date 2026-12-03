@@ -157,3 +157,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-03: Retired spotdl Tier 3 (B1); curl-cffi pinned explicitly since it was only transitive via spotdl. MB album cache only binds when release title matches track album (avoid compilations).
 - 2026-12-03: 0014 builds trigram indexes CONCURRENTLY (tracks ~1M rows, live writes). Lyrics stay disabled: LRCLIB hit rate 50% with search fallback vs 65% gate. Reconcile deletes only byte-identical .orphan-* copies.
 - 2026-12-03: F1 spike: cookie-less YouTube extraction failed 50/50 (bot challenge) vs 48/50 with cookies, so the cookie/Chrome path stays. F2 slskd tier merged as opt-in code only; live spike waits for credentials.
+- 2026-12-03: User dropped Soulseek/slskd (P2P sharing + credentials not wanted); tier code removed. Deployed #178 to 3410 and fixed the compose unit's stale mount path, both user-approved.
