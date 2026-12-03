@@ -3,7 +3,7 @@ rate_limiter.py — Per-service rate limiting with exponential backoff, jitter,
 and a circuit breaker for the musicstream daemon.
 
 Services covered (PRD §11):
-  spotify, librespot, youtube, ytmusicapi, spotdl,
+  spotify, librespot, youtube, ytmusicapi,
   musicbrainz, acoustid, listenbrainz, coverart, soundcloud
 """
 
@@ -23,6 +23,18 @@ from typing import Any, Callable, Deque, Dict, Optional
 
 logger = logging.getLogger(__name__)
 # ── Config dataclass ───────────────────────────────────────────────────────────
+
+class ProviderThrottleError(RuntimeError):
+    """The adaptive limiter refused a permit (enforced backoff / capacity).
+
+    A throttle skip is not a provider failure: callers should skip the call
+    for now without recording a circuit-breaker failure.
+    """
+
+    def __init__(self, provider: str) -> None:
+        super().__init__(f"provider '{provider}' is throttled; call skipped")
+        self.provider = provider
+
 
 @dataclass(frozen=True)
 class ServiceRateConfig:
@@ -56,7 +68,6 @@ class ServiceRateLimiter:
         "spotiflac":    ServiceRateConfig(base=5.0,  max=300,  concurrent=2),   # Tier 1: lossless from other services
         "youtube":      ServiceRateConfig(base=4.0,  max=600,  concurrent=3),
         "ytmusicapi":   ServiceRateConfig(base=2.5,  max=300,  concurrent=5),
-        "spotdl":       ServiceRateConfig(base=3.0,  max=180,  concurrent=3),
         "musicbrainz":  ServiceRateConfig(base=1.0,  max=60,   concurrent=1),
         "acoustid":     ServiceRateConfig(base=0.5,  max=30,   concurrent=3),
         "listenbrainz": ServiceRateConfig(base=1.0,  max=60,   concurrent=5),
@@ -290,12 +301,12 @@ _DEFAULT_PROVIDER_CONFIGS: Dict[str, ProviderLimitConfig] = {
     "spotify_api": ProviderLimitConfig(min_gap_s=0.1, max_gap_s=15.0, max_inflight=3),
     "spotify_streaming": ProviderLimitConfig(min_gap_s=0.0, max_gap_s=30.0, max_inflight=1),
     "spotiflac": ProviderLimitConfig(min_gap_s=5.0, max_gap_s=60.0, max_inflight=2),
-    "spotdl": ProviderLimitConfig(min_gap_s=4.5, max_gap_s=60.0, max_inflight=3),
     "soundcloud": ProviderLimitConfig(min_gap_s=1.5, max_gap_s=30.0, max_inflight=2),
     "listenbrainz": ProviderLimitConfig(min_gap_s=1.0, max_gap_s=30.0, max_inflight=5),
     "musicbrainz": ProviderLimitConfig(min_gap_s=1.0, max_gap_s=15.0, max_inflight=1),
     "acoustid": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=15.0, max_inflight=3),
     "artwork": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=30.0, max_inflight=3),
+    "lrclib": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=30.0, max_inflight=2),
 }
 
 _THROTTLE_FAILURE_REASONS = {"bot_challenge", "rate_limited", "http_429", "retry_after"}
@@ -615,7 +626,8 @@ class AdaptiveProviderLimiter:
     ) -> Any:
         """Call a provider while recording its outcome, optionally enforcing its limits."""
         permit = self.acquire(provider, enforce=enforce)
-        assert permit is not None
+        if permit is None:
+            raise ProviderThrottleError(provider)
         try:
             result = callback(*args, **kwargs)
         except Exception as exc:
@@ -706,3 +718,18 @@ def get_adaptive_provider_limiter() -> AdaptiveProviderLimiter:
             if _adaptive_provider_limiter is None:
                 _adaptive_provider_limiter = AdaptiveProviderLimiter()
     return _adaptive_provider_limiter
+
+
+_shared_rate_limiter: Optional[ServiceRateLimiter] = None
+_shared_rate_limiter_lock = threading.Lock()
+
+
+def get_shared_rate_limiter() -> ServiceRateLimiter:
+    """Process-wide ServiceRateLimiter so every caller of a service (e.g. the
+    tagger and ListenBrainz discovery for MusicBrainz) shares one circuit breaker."""
+    global _shared_rate_limiter
+    if _shared_rate_limiter is None:
+        with _shared_rate_limiter_lock:
+            if _shared_rate_limiter is None:
+                _shared_rate_limiter = ServiceRateLimiter()
+    return _shared_rate_limiter

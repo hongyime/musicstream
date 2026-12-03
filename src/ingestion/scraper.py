@@ -280,6 +280,12 @@ class SpotifyScraper:
         new_count = 0
 
         # ── Playlists ──────────────────────────────────────────────────────────
+        # A2: one bulk Source load; snapshot_ids from /me/playlists are trusted
+        # so unchanged playlists cost no per-playlist metadata call.
+        sources_by_spotify_id = {
+            source.spotify_id: source
+            for source in session.query(Source).filter(Source.spotify_id.isnot(None)).all()
+        }
         playlist_sources: list[dict[str, Any]] = [
             {
                 "id": source.id,
@@ -287,12 +293,13 @@ class SpotifyScraper:
                 "name": source.name,
                 "snapshot_id": source.snapshot_id,
             }
-            for source in (
-                session.query(Source)
-                .filter(Source.source_type == SourceType.PLAYLIST.value)
-                .all()
-            )
+            for source in sources_by_spotify_id.values()
+            if source.source_type == SourceType.PLAYLIST.value
         ]
+        listed_snapshots: dict[str, Optional[str]] = {}
+        # Close the read transaction before any Spotify call (94bf512): the
+        # listing can page and back off for minutes. expire_on_commit=False
+        # keeps the loaded Sources usable.
         session.commit()
 
         # Discover playlists added since the last full backfill. Troi creates a
@@ -309,9 +316,8 @@ class SpotifyScraper:
                 if not pl_id:
                     continue
                 pl_name = pl.get("name") or pl_id
-                source = next(
-                    (s for s in session.query(Source).filter(Source.spotify_id == pl_id)), None
-                )
+                listed_snapshots[pl_id] = pl.get("snapshot_id")
+                source = sources_by_spotify_id.get(pl_id)
                 if source is None:
                     source = self._get_or_create_source(
                         session,
@@ -336,14 +342,15 @@ class SpotifyScraper:
             source_name = source_info["name"]
             previous_snapshot = source_info["snapshot_id"]
 
-            # 1 lightweight API call to get current snapshot_id
-            try:
-                pl_meta = self._get_playlist_meta(pl_id)
-            except Exception as exc:
-                logger.warning("Could not fetch metadata for playlist %s: %s", pl_id, exc)
-                continue
-
-            current_snapshot = pl_meta.get("snapshot_id")
+            current_snapshot = listed_snapshots.get(pl_id)
+            if not current_snapshot:
+                # Not in the listing (or no snapshot there): 1 lightweight call.
+                try:
+                    pl_meta = self._get_playlist_meta(pl_id)
+                except Exception as exc:
+                    logger.warning("Could not fetch metadata for playlist %s: %s", pl_id, exc)
+                    continue
+                current_snapshot = pl_meta.get("snapshot_id")
 
             if current_snapshot and current_snapshot == previous_snapshot:
                 logger.debug("Playlist '%s' unchanged (snapshot_id match). Skipping.", source_name)
@@ -563,12 +570,14 @@ class SpotifyScraper:
         # batch-fetch via /tracks endpoint, extract artists[].id, dedupe, filter
         # against existing artist sources.
         sql = text("""
-            SELECT DISTINCT t.spotify_id
+            SELECT t.spotify_id
             FROM tracks t
             JOIN track_sources ts ON ts.track_id = t.id
             JOIN sources s ON s.id = ts.source_id
             WHERE s.source_type IN ('liked', 'album')
               AND t.spotify_id IS NOT NULL
+            GROUP BY t.spotify_id
+            ORDER BY MIN(t.id)
         """)
         track_spotify_ids = [row[0] for row in session.execute(sql).fetchall()]
 
@@ -586,6 +595,10 @@ class SpotifyScraper:
         candidate_artists: dict[str, str] = {}  # id -> name
         attempt = 0
         for i in range(0, len(track_spotify_ids), 50):
+            # A2: enough candidates for this batch (x2 headroom) — stop paying
+            # for /tracks calls; "remaining" becomes a lower bound.
+            if len(candidate_artists) >= batch_size * 2:
+                break
             chunk = track_spotify_ids[i:i+50]
             try:
                 tracks_resp = self._spotify_call(self.sp.tracks, chunk)

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "alembic/**"
+      - "migrations/**"
       - "alembic.ini"
       - "src/models.py"
       - "src/db.py"
@@ -32,13 +33,13 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - name: Alembic upgrade head on clean DB
         env:
-          DATABASE_URL: postgresql://postgres:smoke@localhost:5432/musicstream
+          DATABASE_URL: postgresql+psycopg2://postgres:smoke@localhost:5432/musicstream
           POSTGRES_PASSWORD: smoke
           SKIP_BACKGROUND_STARTUP: "1"
         run: uv run --with-requirements requirements.txt alembic upgrade head
       - name: Alembic downgrade -1 and re-upgrade
         env:
-          DATABASE_URL: postgresql://postgres:smoke@localhost:5432/musicstream
+          DATABASE_URL: postgresql+psycopg2://postgres:smoke@localhost:5432/musicstream
           POSTGRES_PASSWORD: smoke
           SKIP_BACKGROUND_STARTUP: "1"
         run: |

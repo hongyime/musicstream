@@ -126,6 +126,45 @@ async function fetchRaw<T>(url: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export interface ProviderLimiterMetrics {
+  backoff_remaining_s?: number;
+  signal_ratio?: number;
+  request_count?: number;
+  [key: string]: unknown;
+}
+
+export interface DeepHealth {
+  status: 'ok' | 'degraded';
+  reasons: string[];
+  db?: boolean;
+  scheduler_running?: boolean;
+  last_run_age_seconds?: number | null;
+  media_ready?: boolean;
+  spotify_token?: { present: boolean; hours_left: number | null; expired: boolean; error?: string };
+  spotify_api_auth_failed?: boolean;
+  provider_limiter?: { enabled: boolean; mode: string; window_s: number; providers: Record<string, ProviderLimiterMetrics> };
+}
+
+/** /health/deep answers 200 when healthy and 503 with the same body when
+ *  degraded; both are a valid reading, so only other statuses are errors. */
+export async function getDeepHealth(): Promise<DeepHealth> {
+  const response = await fetch('/health/deep');
+  if (response.status !== 200 && response.status !== 503) {
+    throw new Error(`HTTP error! status: ${response.status}`);
+  }
+  return (await response.json()) as DeepHealth;
+}
+
+export interface ReconcileReport {
+  dry_run: boolean;
+  would_link: number;
+  linked: number;
+  rejected: number;
+  duplicate_orphans: number;
+  kept_orphans: number;
+  reclaimable_gb: number;
+}
+
 export interface BackgroundJob {
   job_id: string;
   kind: string;
@@ -213,6 +252,7 @@ export const musicstreamService = {
   validateInvalidTracks: () => fetchRaw('/admin/validate-invalid-tracks', { method: 'POST' }),
   cleanupOrphansDryRun: () => fetchRaw('/admin/cleanup-orphans?dry_run=true', { method: 'POST' }),
   cleanupInvalidTracksDryRun: () => fetchRaw('/admin/cleanup-invalid-tracks?dry_run=true', { method: 'POST' }),
+  reconcileDiskDryRun: () => fetchApi<ReconcileReport>('/reconcile-disk?dry_run=true', { method: 'POST' }),
 
   getAuthStatus: () =>
     fetchApi<{

@@ -128,7 +128,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
 
 EXPOSE 9079
 
-# tini reaps zombies (yt-dlp / spotdl spawn many short-lived children)
+# tini reaps zombies (yt-dlp / ffmpeg spawn many short-lived children)
 # and forwards SIGTERM so lifespan shutdown actually runs.  Our wrapper
 # script then drops to non-root before exec'ing uvicorn.
 # -g forwards signals to the child's whole process GROUP, not just the

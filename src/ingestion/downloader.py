@@ -5,7 +5,7 @@ Implements the full tier chain for downloading tracks:
   Tier 0: librespot serial pre-sweep
   Tier 1: SpotiFLAC — lossless provider chain
   Tier 2: yt-dlp + ytmusicapi
-  Tier 3: spotDL
+  (Tier 3 spotDL retired in B1, 2026-12)
   Tier 4: yt-dlp direct YouTube search (skipped after a bot challenge)
   Tier 5: validated yt-dlp SoundCloud
 
@@ -91,7 +91,7 @@ _SPOTIFLAC_SEMAPHORE = threading.Semaphore(1)
 
 # Librespot serialisation — single Spotify streaming session per account, parallel
 # stream loads cause 90s timeouts and circuit-breaker trips. Force strictly serial
-# librespot use across all workers; other tiers (SpotiFLAC, yt-dlp, spotdl) stay
+# librespot use across all workers; other tiers (SpotiFLAC, yt-dlp) stay
 # parallel so the worker pool isn't bottlenecked when librespot is skipped.
 _LIBRESPOT_SEMAPHORE = threading.Semaphore(1)
 
@@ -188,6 +188,8 @@ TEMP_DIR: str = os.environ.get("TEMP_DIR", "temp")
 _DURATION_TOLERANCE_S = 5  # ±5 seconds for duration validation
 # Candidate tiers validate duration only after downloading, so wrong-length candidates are expensive.
 _MAX_CANDIDATE_DURATION_REJECTIONS = 2
+# B1: pending IDs are paged with a keyset cursor, this many per query.
+_PENDING_CHUNK_SIZE = 1000
 _DEFAULT_CONTENT_FAILURE_PASSES = 6
 _DEFAULT_TRANSIENT_RETRY_BASE_MINUTES = 30
 _DEFAULT_TRANSIENT_RETRY_MAX_MINUTES = 1440
@@ -377,6 +379,13 @@ class DownloadOrchestrator:
         media_drive = os.environ.get("MEDIA_DIR") or os.environ.get("EXTERNAL_MEDIA_DRIVE", "/media")
         self._organiser = FileOrganiser(media_drive=media_drive)
 
+    def _lyrics_fetcher(self):
+        fetcher = getattr(self, "_lyrics", None)
+        if fetcher is None:
+            from src.ingestion.lyrics import LyricsFetcher
+            fetcher = self._lyrics = LyricsFetcher()
+        return fetcher
+
     def _provider_limiter_instance(self) -> AdaptiveProviderLimiter:
         """Return the process-wide limiter, including for test __new__ instances."""
         return getattr(self, "_provider_limiter", get_adaptive_provider_limiter())
@@ -429,27 +438,34 @@ class DownloadOrchestrator:
                 len(stuck), stuck_cutoff.isoformat(),
             )
 
-        # P2-4 memory fix: hydrate only Track.id — the batch loop below never
-        # touches other columns (per-track workers re-fetch via session.get in
-        # their own session).  Loading full Track rows for 100k+ pending tracks
-        # was pushing the Postgres 128M container over its cap and OOM-killing
-        # the server (see incident 2026-07-08).
-        track_ids = list(
-            session.execute(
-                select(Track.id).where(
-                    Track.status == TrackStatus.PENDING.value,
-                    Track.blocked.is_(False),  # §W3 V7
-                    or_(Track.next_retry_at.is_(None), Track.next_retry_at <= _utcnow()),
-                )
-            ).scalars()
-        )
-        session.commit()
+        # P2-4 memory fix: hydrate only Track.id, and (B1) page through the
+        # pending set with a keyset cursor (Track.id > last_id) so a 100k+
+        # backlog never materialises as one Python list.
+        retry_cutoff = _utcnow()
 
-        if not track_ids:
+        def _next_chunk(last_id: int) -> list[int]:
+            ids = list(
+                session.execute(
+                    select(Track.id)
+                    .where(
+                        Track.id > last_id,
+                        Track.status == TrackStatus.PENDING.value,
+                        Track.blocked.is_(False),  # §W3 V7
+                        or_(Track.next_retry_at.is_(None), Track.next_retry_at <= retry_cutoff),
+                    )
+                    .order_by(Track.id)
+                    .limit(_PENDING_CHUNK_SIZE)
+                ).scalars()
+            )
+            session.commit()
+            return ids
+
+        chunk = _next_chunk(0)
+        if not chunk:
             logger.info("No pending tracks to download.")
             return 0, 0
 
-        logger.info("Starting download of %d pending tracks.", len(track_ids))
+        logger.info("Starting download sweep of pending tracks (chunk size %d).", _PENDING_CHUNK_SIZE)
 
         downloaded = 0
         failed = 0
@@ -475,51 +491,47 @@ class DownloadOrchestrator:
                 )
                 return False
 
-        # Process in batches with delays between batches to avoid rate limits
+        # One pool for the whole sweep; work is still fed MAX_CONCURRENT at a
+        # time with a pause between batches to stay under provider rate limits.
         batch_size = MAX_CONCURRENT
-        total_batches = (len(track_ids) + batch_size - 1) // batch_size
-
-        for batch_num in range(total_batches):
-            if _shutting_down.is_set():
-                logger.warning(
-                    "Shutdown requested; stopping download_pending after %d/%d batches.",
-                    batch_num, total_batches,
-                )
-                break
-            start_idx = batch_num * batch_size
-            end_idx = min(start_idx + batch_size, len(track_ids))
-            batch_track_ids = track_ids[start_idx:end_idx]
-
-            logger.info(
-                "Processing batch %d/%d (%d tracks)",
-                batch_num + 1,
-                total_batches,
-                len(batch_track_ids),
-            )
-
-            with ThreadPoolExecutor(max_workers=MAX_CONCURRENT) as executor:
-                futures = {executor.submit(_download_one, tid): tid for tid in batch_track_ids}
-                for future in as_completed(futures):
-                    tid = futures[future]
-                    try:
-                        success = future.result()
-                    except Exception as exc:
-                        logger.error(
-                            "Future for track id=%d raised unexpectedly: %s", tid, exc
+        batch_num = 0
+        stopped = False
+        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT) as executor:
+            while chunk and not stopped:
+                for start_idx in range(0, len(chunk), batch_size):
+                    if _shutting_down.is_set():
+                        logger.warning(
+                            "Shutdown requested; stopping download_pending after %d batches.",
+                            batch_num,
                         )
-                        success = False
+                        stopped = True
+                        break
+                    if batch_num:
+                        # Reduced to 5 seconds for 10+ workers - balances speed + API safety
+                        delay_seconds = 5 if MAX_CONCURRENT >= 10 else 10
+                        logger.debug("Pausing %d seconds before next batch...", delay_seconds)
+                        time.sleep(delay_seconds)
+                    batch_num += 1
+                    batch_track_ids = chunk[start_idx:start_idx + batch_size]
+                    logger.info("Processing batch %d (%d tracks)", batch_num, len(batch_track_ids))
 
-                    if success:
-                        downloaded += 1
-                    else:
-                        failed += 1
+                    futures = {executor.submit(_download_one, tid): tid for tid in batch_track_ids}
+                    for future in as_completed(futures):
+                        tid = futures[future]
+                        try:
+                            success = future.result()
+                        except Exception as exc:
+                            logger.error(
+                                "Future for track id=%d raised unexpectedly: %s", tid, exc
+                            )
+                            success = False
 
-            # Add delay between batches (except last) to prevent rate limiting
-            # Reduced to 5 seconds for 12 workers - balances speed + API safety
-            if batch_num < total_batches - 1:
-                delay_seconds = 5 if MAX_CONCURRENT >= 10 else 10  # 5s for 10+ workers, 10s for fewer
-                logger.debug("Pausing %d seconds before next batch...", delay_seconds)
-                time.sleep(delay_seconds)
+                        if success:
+                            downloaded += 1
+                        else:
+                            failed += 1
+                if not stopped:
+                    chunk = _next_chunk(chunk[-1])
 
         logger.info(
             "Download batch complete: downloaded=%d failed=%d", downloaded, failed
@@ -728,7 +740,6 @@ class DownloadOrchestrator:
             tiers = [
                 ("tier1_spotiflac",        self._tier1_spotiflac),
                 ("tier2_ytdlp_ytm",        self._tier2_ytdlp_ytm),
-                ("tier3_spotdl",           self._tier3_spotdl),
                 ("tier4_ytdlp_youtube",    self._tier4_ytdlp_youtube),
                 ("tier5_ytdlp_soundcloud", self._tier5_ytdlp_soundcloud),
             ]
@@ -741,7 +752,7 @@ class DownloadOrchestrator:
         for method_name, tier_fn in tiers:
             if (
                 getattr(self._fail_tls, "youtube_challenged", False)
-                and method_name in {"tier3_spotdl", "tier4_ytdlp_youtube"}
+                and method_name == "tier4_ytdlp_youtube"
             ):
                 logger.info(
                     "Skipping %s for track %d after a YouTube bot challenge in this pipeline pass",
@@ -800,6 +811,16 @@ class DownloadOrchestrator:
                             logger.warning(
                                 "Quality-cutoff step failed for track %d (non-fatal): %s",
                                 track.id, tc_exc,
+                            )
+
+                        # D: lyrics only after the cutoff, so the sidecar and
+                        # embedded text land on the file that is kept.
+                        try:
+                            self._lyrics_fetcher().enrich(final_path, track)
+                        except Exception as ly_exc:  # noqa: BLE001
+                            logger.warning(
+                                "Lyrics step failed for track %d (non-fatal): %s",
+                                track.id, ly_exc,
                             )
 
                         _clear_download_claim(track)
@@ -1050,7 +1071,7 @@ class DownloadOrchestrator:
         Labels per spec:
           spotiflac_qobuz | spotiflac_tidal | spotiflac_amazon |
           spotiflac_deezer | spotiflac_youtube |
-          ytdlp_ytm | spotdl | ytdlp_yt | ytdlp_soundcloud
+          ytdlp_ytm | ytdlp_yt | ytdlp_soundcloud
         """
         if tier_name == "tier1_spotiflac":
             # Service name encoded in filename: {hex}_{service}.ext
@@ -1062,8 +1083,6 @@ class DownloadOrchestrator:
             return f"spotiflac_{service}"
         elif tier_name == "tier2_ytdlp_ytm":
             return "ytdlp_ytm"
-        elif tier_name == "tier3_spotdl":
-            return "spotdl"
         elif tier_name == "tier4_ytdlp_youtube":
             return "ytdlp_yt"
         elif tier_name == "tier5_ytdlp_soundcloud":
@@ -1397,6 +1416,7 @@ class DownloadOrchestrator:
 
             out_stem = os.path.join(TEMP_DIR, str(uuid.uuid4()))
             ydl_opts = self._build_mp3_opts(out_stem)
+            duration_gate = self._attach_duration_filter(ydl_opts, track)
             cookie_snapshot = ydl_opts.get("cookiefile")
             url = f"https://www.youtube.com/watch?v={video_id}"
 
@@ -1404,6 +1424,17 @@ class DownloadOrchestrator:
                 info = self._run_ytdlp_with_cookie_fallback(
                     ydl_opts, lambda ydl: ydl.extract_info(url, download=True),
                 )
+
+                if duration_gate["rejected_s"] is not None:
+                    errors_logger.warning(
+                        "[DURATION_MISMATCH] %s | %s | expected=%.0fms | got=%.0fs | tier=2 vid=%s (pre-download)",
+                        track.title, track.artist, track.duration_ms,
+                        duration_gate["rejected_s"], video_id,
+                    )
+                    duration_rejections += 1
+                    if self._reject_for_duration(permit, track, 2, duration_rejections):
+                        break
+                    continue
 
                 downloaded = self._find_output_file(out_stem)
                 if not downloaded or not os.path.exists(downloaded):
@@ -1424,15 +1455,8 @@ class DownloadOrchestrator:
                             track.duration_ms, got_s, delta, video_id,
                         )
                         os.remove(downloaded)
-                        self._provider_limiter_instance().complete(
-                            permit, success=False, failure_reason=te.CONTENT_MISS,
-                        )
                         duration_rejections += 1
-                        if duration_rejections >= _MAX_CANDIDATE_DURATION_REJECTIONS:
-                            logger.info(
-                                "Tier 2: %d duration mismatches for track %d; abandoning tier",
-                                duration_rejections, track.id,
-                            )
+                        if self._reject_for_duration(permit, track, 2, duration_rejections):
                             break
                         continue
 
@@ -1478,235 +1502,6 @@ class DownloadOrchestrator:
                 self._release_cookie_snapshot(cookie_snapshot)
 
         self._note_fail(search_failure_reason or te.CONTENT_MISS)
-        return None
-
-    # ── Tier 3: spotdl ────────────────────────────────────────────────────────
-
-    def _tier3_spotdl(self, track: Track) -> Optional[str]:
-        """
-        Download via spotdl CLI using the Spotify URI. Output: MP3 320kbps to temp/.
-        Returns temp file path or None.
-        Requires SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET env vars.
-        
-        Using CLI instead of Python API to avoid asyncio/threading conflicts.
-        The spotdl Python API has a process-wide SpotifyClient singleton that
-        conflicts with ThreadPoolExecutor workers.
-        """
-        client_id = os.environ.get("SPOTIFY_CLIENT_ID", "")
-        client_secret = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
-        if not client_id or not client_secret:
-            logger.warning("SPOTIFY_CLIENT_ID/SECRET not set; skipping Tier 3 spotdl.")
-            self._note_fail(te.NOT_AVAILABLE)
-            return None
-
-        spotdl_mode = os.environ.get("SPOTDL_MODE", "cli").lower()
-        if spotdl_mode == "http":
-            service_url = os.environ.get("SPOTDL_SERVICE_URL", "")
-            if not service_url:
-                logger.warning("SPOTDL_SERVICE_URL not set; falling back to CLI mode")
-                spotdl_mode = "cli"
-            else:
-                try:
-                    import requests
-                    logger.debug("Running spotdl (HTTP) for track %d", track.id)
-                    resp = requests.post(
-                        f"{service_url.rstrip('/')}/download",
-                        json={"spotify_uri": track.spotify_uri},
-                        timeout=120
-                    )
-                    if resp.status_code == 200:
-                        out_file = os.path.join(TEMP_DIR, f"spotdl_{track.id}_{uuid.uuid4().hex[:8]}.mp3")
-                        with open(out_file, "wb") as f:
-                            f.write(resp.content)
-                        logger.info("spotdl HTTP successfully downloaded track %d", track.id)
-                        return out_file
-                    else:
-                        logger.warning("spotdl HTTP failed: %s - %s", resp.status_code, resp.text[:200])
-                except requests.exceptions.Timeout:
-                    logger.warning("spotdl HTTP timeout for track %d", track.id)
-                    self._note_fail("timeout")
-                    return None
-                except Exception as exc:
-                    logger.warning("spotdl HTTP error: %s", exc)
-                    # Fall back to CLI if HTTP is broken? The spec says CLI fallback always available, meaning if mode=cli or HTTP fails, we could fallback, or maybe just if not configured. 
-                    # Let's fallback to CLI for the PoC if HTTP fails.
-                    logger.info("Falling back to spotdl CLI for track %d", track.id)
-                    spotdl_mode = "cli"
-
-        if spotdl_mode == "cli":
-            out_dir: Optional[str] = None
-            youtube_permit = None
-            try:
-                import subprocess
-                import shutil
-                
-                # Check if spotdl CLI is available
-                spotdl_path = shutil.which("spotdl")
-                if not spotdl_path:
-                    logger.warning("spotdl CLI not found; skipping Tier 3.")
-                    self._note_fail(te.NOT_AVAILABLE)
-                    return None
-
-                spotify_uri = track.spotify_uri
-                if not spotify_uri:
-                    logger.warning("Tier 3 skipped for track %d ('%s'): no spotify_uri", track.id, track.title)
-                    self._note_fail(te.NO_SOURCE_ID)
-                    return None
-                
-                # Use a unique output directory for this download
-                out_dir = os.path.join(TEMP_DIR, f"spotdl_{track.id}_{uuid.uuid4().hex[:8]}")
-                os.makedirs(out_dir, exist_ok=True)
-
-                # ── Secret hygiene ────────────────────────────────────────────────
-                # SPEC §B / audit #7: passing --client-id / --client-secret on argv
-                # means the credentials are visible to any local user via `ps aux`
-                # / `/proc/<pid>/cmdline` / Docker monitoring sidecars. spotdl
-                # honours the SPOTIPY_CLIENT_ID / SPOTIPY_CLIENT_SECRET env vars
-                # (pinned to the underlying spotipy library). We pass via the
-                # subprocess `env=` arg so the secrets cross only the parent →
-                # child process boundary as kernel-private memory, never argv.
-                spotdl_env = {**os.environ,
-                              "SPOTIPY_CLIENT_ID": client_id,
-                              "SPOTIPY_CLIENT_SECRET": client_secret}
-
-                # URI must come BEFORE --audio: spotdl's --audio uses nargs=* and will
-                # greedily consume the URI as an audio-source value, failing argparse validation.
-                base_cmd = [
-                    spotdl_path,
-                    spotify_uri,
-                    "--output", out_dir,
-                    "--format", "mp3",
-                    "--bitrate", "320k",
-                    "--log-level", "ERROR",
-                ]
-
-                # Attempt 1: youtube-music (Spotify-matched, most accurate)
-                cmd_ytm = base_cmd + ["--audio", "youtube-music"]
-                logger.debug("Running spotdl (youtube-music) for track %d", track.id)
-                youtube_permit = self._provider_limiter_instance().acquire("youtube")
-                if youtube_permit is None:
-                    self._note_fail(te.THROTTLE_SKIP)
-                    logger.info("Adaptive limiter skipped spotDL YouTube Music for track %d", track.id)
-                    return None
-                result = subprocess.run(
-                    cmd_ytm,
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    env=spotdl_env,
-                )
-
-                # OFFICIAL_SOURCE_FILTER_V1: previously fell back to --audio youtube
-                # which often picks lyric videos / fan uploads. Drop that fallback
-                # entirely — let the track cascade to Tier 4 yt-dlp YouTube which
-                # now scores candidates and rejects unofficial sources.
-                if result.returncode != 0:
-                    logger.info(
-                        "spotdl --audio youtube-music failed for track %d ('%s'); cascading to Tier 4 (no plain youtube fallback): %s",
-                        track.id, track.title, (result.stderr or "")[:120],
-                    )
-
-                if result.returncode != 0:
-                    stderr = result.stderr or ""
-                    bot_challenge = is_youtube_bot_challenge(stderr)
-                    reason = te.BOT_CHALLENGE if bot_challenge else classify_provider_failure(stderr)
-                    self._provider_limiter_instance().complete(
-                        youtube_permit,
-                        success=False,
-                        failure_reason=reason,
-                        retry_after_s=extract_retry_after(stderr),
-                    )
-                    youtube_permit = None
-                    if bot_challenge:
-                        self._note_fail(te.BOT_CHALLENGE)
-                        logger.warning("spotDL's YouTube backend hit a bot challenge for track %d", track.id)
-                        return None
-                    logger.warning(
-                        "spotdl CLI failed for track %d ('%s'): returncode=%d, stderr=%s",
-                        track.id, track.title, result.returncode, result.stderr[:200],
-                    )
-                    self._note_fail(reason)
-                    return None
-
-                # Find downloaded file
-                downloaded_file = None
-                for root, _, files in os.walk(out_dir):
-                    for fname in files:
-                        if fname.endswith((".mp3", ".m4a", ".flac", ".ogg", ".opus")):
-                            full_path = os.path.join(root, fname)
-                            if os.path.getsize(full_path) > 0:
-                                downloaded_file = full_path
-                                break
-                    if downloaded_file:
-                        break
-
-                if not downloaded_file:
-                    self._provider_limiter_instance().complete(
-                        youtube_permit, success=False, failure_reason=te.CONTENT_MISS,
-                    )
-                    youtube_permit = None
-                    logger.warning("spotdl CLI did not produce a file for track %d", track.id)
-                    self._note_fail(te.CONTENT_MISS)
-                    return None
-
-                # Promote the downloaded file OUT of out_dir so we can clean
-                # the workdir without losing the result.
-                ext = os.path.splitext(downloaded_file)[1]
-                promoted = os.path.join(TEMP_DIR, f"spotdl_{uuid.uuid4().hex}{ext}")
-                shutil.move(downloaded_file, promoted)
-                shutil.rmtree(out_dir, ignore_errors=True)
-
-                self._provider_limiter_instance().complete(youtube_permit, success=True)
-                youtube_permit = None
-                logger.info("spotdl CLI successfully downloaded track %d via %s", track.id, os.path.basename(promoted))
-                return promoted
-
-            except subprocess.TimeoutExpired:
-                if youtube_permit is not None:
-                    self._provider_limiter_instance().complete(
-                        youtube_permit, success=False, failure_reason="timeout",
-                    )
-                    youtube_permit = None
-                logger.warning("spotdl CLI timeout for track %d", track.id)
-                self._note_fail("timeout")
-                return None
-            except Exception as exc:
-                msg = str(exc)
-                if youtube_permit is not None:
-                    reason = te.BOT_CHALLENGE if is_youtube_bot_challenge(exc) else classify_provider_failure(exc)
-                    self._provider_limiter_instance().complete(
-                        youtube_permit, success=False, failure_reason=reason,
-                        retry_after_s=extract_retry_after(exc),
-                    )
-                    youtube_permit = None
-                    if reason == te.BOT_CHALLENGE:
-                        self._note_fail(te.BOT_CHALLENGE)
-                        logger.warning("spotDL's YouTube backend hit a bot challenge for track %d: %s", track.id, exc)
-                        return None
-                if "rate" in msg.lower() or "limit" in msg.lower() or "retry will occur" in msg.lower():
-                    logger.warning(
-                        "spotdl rate-limited for track %d ('%s'): %s — skipping this run",
-                        track.id, track.title, msg.splitlines()[0],
-                    )
-                    self._note_fail(te.RATE_LIMITED)
-                    return None
-                self._note_fail(classify_provider_failure(exc))
-                raise DownloadError(f"Tier 3 spotdl failed: {exc}") from exc
-            finally:
-                if youtube_permit is not None:
-                    self._provider_limiter_instance().complete(
-                        youtube_permit, success=False, failure_reason="operation_aborted",
-                    )
-                # Always remove the per-call workdir. Success path moved the
-                # promoted file out and already removed out_dir; failure paths
-                # (timeout, exception, early return) reach here with out_dir
-                # still on disk.
-                if out_dir is not None:
-                    try:
-                        import shutil as _shutil
-                        _shutil.rmtree(out_dir, ignore_errors=True)
-                    except Exception:  # noqa: BLE001
-                        pass
         return None
 
     # ── Tier 4: yt-dlp YouTube direct search ─────────────────────────────────
@@ -1908,6 +1703,7 @@ class DownloadOrchestrator:
 
             out_stem = os.path.join(TEMP_DIR, str(uuid.uuid4()))
             ydl_opts = self._build_mp3_opts(out_stem)
+            duration_gate = self._attach_duration_filter(ydl_opts, track)
             cookie_snapshot = ydl_opts.get("cookiefile")
             try:
                 result = self._run_ytdlp_with_cookie_fallback(
@@ -1932,7 +1728,6 @@ class DownloadOrchestrator:
                     self._note_fail(te.BOT_CHALLENGE)
                     logger.warning("YouTube bot challenge for track %d: %s", track.id, exc)
                     return None
-                    flat_failure_reason = flat_failure_reason or reason
                 self._provider_limiter_instance().complete(
                     permit, success=False, failure_reason=reason,
                     retry_after_s=extract_retry_after(exc),
@@ -1941,6 +1736,17 @@ class DownloadOrchestrator:
                 continue
             finally:
                 self._release_cookie_snapshot(cookie_snapshot)
+
+            if duration_gate["rejected_s"] is not None:
+                errors_logger.warning(
+                    "[DURATION_MISMATCH] %s | %s | expected=%.0fms | got=%.0fs | tier=4 vid=%s (pre-download)",
+                    track.title, track.artist, track.duration_ms,
+                    duration_gate["rejected_s"], video_id,
+                )
+                duration_rejections += 1
+                if self._reject_for_duration(permit, track, 4, duration_rejections):
+                    break
+                continue
 
             downloaded = self._find_output_file(out_stem)
             if not downloaded or not os.path.exists(downloaded) or os.path.getsize(downloaded) == 0:
@@ -1960,15 +1766,8 @@ class DownloadOrchestrator:
                     video_id,
                 )
                 os.remove(downloaded)
-                self._provider_limiter_instance().complete(
-                    permit, success=False, failure_reason=te.CONTENT_MISS,
-                )
                 duration_rejections += 1
-                if duration_rejections >= _MAX_CANDIDATE_DURATION_REJECTIONS:
-                    logger.info(
-                        "Tier 4: %d duration mismatches for track %d; abandoning tier",
-                        duration_rejections, track.id,
-                    )
+                if self._reject_for_duration(permit, track, 4, duration_rejections):
                     break
                 continue
 
@@ -2205,6 +2004,46 @@ class DownloadOrchestrator:
         return track is not None and (track.content_failure_passes or 0) >= _content_failure_threshold()
 
     # ── Internal helpers ───────────────────────────────────────────────────────
+
+    def _reject_for_duration(self, permit, track: Track, tier: int, rejections: int) -> bool:
+        """Release a duration-rejected candidate's permit; True once the tier should stop."""
+        self._provider_limiter_instance().complete(
+            permit, success=False, failure_reason=te.CONTENT_MISS,
+        )
+        if rejections >= _MAX_CANDIDATE_DURATION_REJECTIONS:
+            logger.info(
+                "Tier %d: %d duration mismatches for track %d; abandoning tier",
+                tier, rejections, track.id,
+            )
+            return True
+        return False
+
+    @staticmethod
+    def _attach_duration_filter(opts: dict, track: Track) -> dict[str, Optional[float]]:
+        """B1: reject wrong-length videos before yt-dlp downloads them.
+
+        Installs a ``match_filter`` that vetoes a candidate whose metadata
+        duration is outside ``_DURATION_TOLERANCE_S`` of the track's length.
+        Returns a state dict; ``state["rejected_s"]`` holds the vetoed duration
+        after the call. Candidates with no duration pass through so the
+        post-download check still applies to them.
+        """
+        state: dict[str, Optional[float]] = {"rejected_s": None}
+        if track.duration_ms is None:
+            return state
+        expected_s = track.duration_ms / 1000.0
+
+        def _filter(info: dict, *, incomplete: bool = False) -> Optional[str]:
+            got = info.get("duration")
+            if got is None:
+                return None
+            if abs(float(got) - expected_s) > _DURATION_TOLERANCE_S:
+                state["rejected_s"] = float(got)
+                return f"duration {float(got):.0f}s outside {expected_s:.0f}s ±{_DURATION_TOLERANCE_S:.0f}s"
+            return None
+
+        opts["match_filter"] = _filter
+        return state
 
     def _build_mp3_opts(self, out_stem: str) -> dict:
         """

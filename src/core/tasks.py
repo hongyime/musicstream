@@ -307,8 +307,8 @@ def maybe_run_full_backfill() -> int:
 def reset_orphaned_downloads(all_rows: bool = False, stale_after_minutes: int = 30) -> int:
     """Reset stranded status='downloading' rows back to 'pending'. (P0-1)
 
-    Rows strand in DOWNLOADING when the process dies mid-sweep: phases 1
-    (librespot) and 3 (spotdl) of download_pipeline() claim rows outside the
+    Rows strand in DOWNLOADING when the process dies mid-sweep: phase 1
+    (librespot) of download_pipeline() claims rows outside the
     Phase-2 reset in DownloadOrchestrator.download_pending(), so a hard restart
     leaks queue slots permanently.
 

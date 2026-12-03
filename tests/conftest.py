@@ -219,17 +219,22 @@ def temp_db_path(tmp_path):
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiter_singletons():
-    """Drop module-level limiter singletons around every test so circuit-breaker
-    / backoff state tripped by one test never leaks into another."""
+    """Drop module-level limiter singletons (and the MusicBrainz album cache)
+    around every test so circuit-breaker / backoff / cache state from one test
+    never leaks into another."""
     from src import rate_limiter
 
     names = [n for n in ("_adaptive_provider_limiter", "_shared_rate_limiter")
              if hasattr(rate_limiter, n)]
     for n in names:
         setattr(rate_limiter, n, None)
+    from src.ingestion import tagger
+
+    tagger._album_release_cache.clear()
     yield
     for n in names:
         setattr(rate_limiter, n, None)
+    tagger._album_release_cache.clear()
 
 
 # ── Environment Variable Management ────────────────────────────────────────────

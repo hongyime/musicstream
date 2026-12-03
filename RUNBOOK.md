@@ -130,7 +130,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" \
 ## 4. Download tier ladder
 
 T0 librespot (Spotify Premium, single-flight, serial pre-sweep) → T1 SpotiFLAC (lossless)
-→ T2 yt-dlp+ytmusicapi → T3 spotdl → T4 yt-dlp YouTube → T5 yt-dlp SoundCloud.
+→ T2 yt-dlp+ytmusicapi → (T3 retired) → T4 yt-dlp YouTube → T5 yt-dlp SoundCloud.
 T0 is an isolated serial pre-sweep; T1/T2/T3/T4/T5 run in a `MAX_CONCURRENT_WORKERS` ThreadPool.
 A track is marked `failed` after `_GIVE_UP_THRESHOLD` (20) failed attempts (tracked in `tracks.attempt_count`).
 
@@ -357,7 +357,7 @@ The older stuck-download alert-only watchdog can still run from the Startup fold
 | Tracks stuck `downloading` | Restart daemon (boot reset requeues). Check `watchdog_stuck_downloads.sh` log. |
 | No downloads happening | `/health/deep` → is `scheduler_running`? Check `docker logs musicstream-daemon`; circuit breakers (`/api/musicstream/metrics`). |
 | Spotify account locked (1–2h) | librespot single-flight violated — confirm `--workers 1`, never run parallel librespot. Wait it out. |
-| yt-dlp / spotdl broke "overnight" | A pinned backend needs a deliberate bump — see `requirements.txt` pins + Dependabot PRs. |
+| yt-dlp broke "overnight" | A pinned backend needs a deliberate bump — see `requirements.txt` pins + Dependabot PRs. |
 | `ModuleNotFoundError: src.models` from alembic | `migrations/env.py` sys.path bootstrap missing — should be present (P1-1). |
 | OAuth "needs_auth" loop | Token file not writable — entrypoint chmods it; re-auth via `/auth/spotify/login`. |
 | Backlog ETA | `curl /api/musicstream/burn-rate`. If too slow, follow the `MAX_CONCURRENT_WORKERS` ramp above: `2`, then `3-4`; do not jump to `12`. |

@@ -124,7 +124,7 @@ def _configure_logging() -> None:
     root.addHandler(ms_handler)
 
     # Dedicated errors handler (audit #21). Without this an WARNING/ERROR
-    # spike from yt-dlp / spotdl blows past the 5 MB cap and overwrites
+    # spike from yt-dlp blows past the 5 MB cap and overwrites
     # earlier real errors that the operator needs for diagnosis. The
     # errors-only file rotates independently at 2 MB × 5 backups so the
     # post-mortem record is preserved across long noisy windows.
@@ -357,8 +357,8 @@ async def _background_startup():
         _background_tasks.add(_wd_task)
         _wd_task.add_done_callback(_background_tasks.discard)
 
-        # P0-1: authoritative orphaned-download reset. Phases 1 (librespot) and
-        # 3 (spotdl) of download_pipeline() claim rows into DOWNLOADING outside
+        # P0-1: authoritative orphaned-download reset. Phase 1 (librespot) of
+        # download_pipeline() claims rows into DOWNLOADING outside
         # the Phase-2 reset, so a hard restart mid-sweep strands queue slots
         # forever. --workers 1 guarantees no download worker survives a process
         # restart, so at boot we safely reset ALL 'downloading' rows to 'pending'
@@ -1343,6 +1343,27 @@ def upgrade_pass_endpoint():
             return ApiResponse(data={"requeued": count})
     except Exception as e:
         return ApiResponse(error=str(e))
+
+_RECONCILE_LOCK = threading.Lock()
+
+
+@app.post("/api/musicstream/reconcile-disk", dependencies=[Depends(require_auth)])
+def reconcile_disk_endpoint(dry_run: bool = True):
+    """E: link valid unowned files on disk to file-less tracks and drop
+    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
+    One run at a time: concurrent applies could link one file to two tracks."""
+    from src.db import get_session
+    from src.services import reconcile
+    if not _RECONCILE_LOCK.acquire(blocking=False):
+        return ApiResponse(error="A disk reconcile is already running; try again when it finishes.")
+    try:
+        with get_session() as session:
+            report = reconcile.reconcile_disk(session, str(MEDIA_DIR), dry_run=dry_run)
+            return ApiResponse(data=report)
+    except Exception as e:
+        return ApiResponse(error=str(e))
+    finally:
+        _RECONCILE_LOCK.release()
 
 @app.post("/api/musicstream/discover-weekly", dependencies=[Depends(require_auth)])
 def discover_weekly_endpoint():

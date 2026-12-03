@@ -33,7 +33,12 @@ from sqlalchemy.orm import Session
 
 from src.exceptions import ListenBrainzError, MusicBrainzError
 from src.models import LbRecommendation, Track, TrackStatus
-from src.rate_limiter import ServiceRateLimiter, get_adaptive_provider_limiter
+from src.rate_limiter import (
+    ProviderThrottleError,
+    ServiceRateLimiter,
+    get_adaptive_provider_limiter,
+    get_shared_rate_limiter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +77,7 @@ class ListenBrainzDiscovery:
     ) -> None:
         self._token    = token    or os.environ.get("LISTENBRAINZ_TOKEN", "")
         self._username = username or os.environ.get("LISTENBRAINZ_USERNAME", "")
-        self._rl       = rate_limiter or ServiceRateLimiter()
+        self._rl       = rate_limiter or get_shared_rate_limiter()
         self._provider_limiter = get_adaptive_provider_limiter()
 
         # Shared HTTP session for ListenBrainz calls
@@ -219,8 +224,8 @@ class ListenBrainzDiscovery:
             logger.warning("MusicBrainz circuit breaker open; skipping metadata fetch for %s", recording_mbid)
             return None
 
-        self._rl.wait("musicbrainz", attempt=0)
-
+        # No pre-request sleep: the enforced adaptive limiter below already
+        # spaces MusicBrainz calls (B3 — the old wait() doubled every gap).
         url = f"{MB_WS2_BASE}/recording/{recording_mbid}"
         try:
             resp = self._provider_limiter.observe_call(
@@ -229,6 +234,9 @@ class ListenBrainzDiscovery:
                 params={"inc": "releases artists", "fmt": "json"}, enforce=True,
                 timeout=15,
             )
+        except ProviderThrottleError:
+            logger.info("MusicBrainz throttled; deferring metadata fetch for %s", recording_mbid)
+            return None
         except requests.RequestException as exc:
             self._rl.record_failure("musicbrainz")
             raise MusicBrainzError(f"MusicBrainz network error for {recording_mbid}: {exc}") from exc

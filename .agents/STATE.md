@@ -1,3 +1,10 @@
+## 2026-12-03 — Phases 0–3 code complete (branch feat/execution-plan-phase2-3, PR pending merge)
+- Phase 2 done: B1, B3, A2, C3, D, E. Phase 3: A3 done; F1 spike done; F2 code done (tier is opt-in and not wired in).
+- F1 result (50 failed IDs, read-only probe in the daemon container): with cookies 48/50 ok, cookie-less 0/50 (all bot challenges). Keep cookies + Chrome service; no cookie-free change.
+- F2 live spike BLOCKED: needs a Soulseek account (Secure Vault) and user OK for P2P sharing; slskd container not started.
+- Awaiting user approval: host systemd unit fix (/media/ultra-touch -> seagate path) and daemon rebuild/redeploy (uvicorn bump, migration 0014 CONCURRENTLY, Human Evals).
+- Lyrics stay off (LRCLIB 50% hit < 65% gate).
+
 # STATE
 ## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
 - Order: Phase 0 P1→P2→P3, Phase 1 B2→C1→A1→C2, Phase 2 B1→B3→A2→C3→D→E, Phase 3 F1→F2→A3 (spikes read-only; no compose/systemd/prod container changes without user approval).
