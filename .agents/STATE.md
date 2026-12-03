@@ -5,7 +5,7 @@
 - systemd unit musicstream-compose.service path fixed to /media/seagatefatgreenNADD1400music (was crash-looping 33k restarts on the old mount check); now active. Backup of old unit beside it (.bak-20261203).
 - F1: cookie-less YouTube 0/50 vs 48/50 with cookies, so cookies + Chrome service stay.
 - F2: Soulseek dropped by user decision; slskd tier code removed.
-- Known red CI: pip-audit (protobuf 3.20.1 pinned by librespot), pre-existing on main.
+- pip-audit fixed (PR #180, merge aabeff3, deployed 20:30 +08): protobuf 6.33.5, librespot installed --no-deps from requirements-nodeps.txt, pure-Python protobuf backend (PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python). Verified Tier 0 librespot download (320 kbps MP3) on the new image.
 - Lyrics stay off (LRCLIB 50% < 65% gate).
 
 ## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
