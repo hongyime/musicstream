@@ -151,6 +151,10 @@ def _ensure_librespot_available() -> bool:
         return _librespot_import_error is None
 
     _librespot_import_checked = True
+    # librespot's generated _pb2 modules predate protobuf 4; on the patched
+    # protobuf they only load on the pure-Python backend. Must be set before
+    # google.protobuf is first imported (only librespot imports it).
+    os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
     try:
         from librespot.core import Session as LibrespotSession
         from librespot.metadata import TrackId as TrackId

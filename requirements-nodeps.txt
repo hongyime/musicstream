@@ -1,0 +1,4 @@
+# Installed with `pip install --no-deps -r requirements-nodeps.txt`.
+# librespot 0.0.10 declares protobuf==3.20.1, which has known CVEs; its real
+# runtime deps are pinned in requirements.txt (with a patched protobuf).
+librespot==0.0.10
