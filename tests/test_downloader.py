@@ -1521,3 +1521,47 @@ class TestDownloadPendingSweep:
         finally:
             s.close()
             eng.dispose()
+
+
+class TestLyricsWiring:
+    def test_lyrics_run_after_quality_cutoff_on_final_path(self, session, monkeypatch):
+        from src.services import transcode
+
+        calls: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            transcode, "apply_quality_cutoff",
+            lambda path, trk, sess: (calls.append(("cutoff", path)) or ("/media/a/final.mp3", None)),
+        )
+        fake_lyrics = MagicMock()
+        fake_lyrics.enrich.side_effect = lambda path, trk: calls.append(("lyrics", path)) or "synced"
+
+        track = _make_track(session, "spotify:track:d_lyrics")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+        orch._tagger = MagicMock()
+        orch._organiser = MagicMock()
+        orch._organiser.organise.return_value = "/media/a/final.flac"
+        orch._lyrics = fake_lyrics
+        with patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value="/tmp/x_ytm.mp3"):
+            assert orch.download_track(track, session) is True
+
+        assert calls == [("cutoff", "/media/a/final.flac"), ("lyrics", "/media/a/final.mp3")]
+
+    def test_lyrics_failure_does_not_fail_the_download(self, session, monkeypatch):
+        from src.services import transcode
+
+        monkeypatch.setattr(transcode, "apply_quality_cutoff", lambda p, t, s: (p, None))
+        track = _make_track(session, "spotify:track:d_lyrics_boom")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+        orch._tagger = MagicMock()
+        orch._organiser = MagicMock()
+        orch._organiser.organise.return_value = "/media/a/final.mp3"
+        orch._lyrics = MagicMock()
+        orch._lyrics.enrich.side_effect = RuntimeError("boom")
+        with patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value="/tmp/y_ytm.mp3"):
+            assert orch.download_track(track, session) is True

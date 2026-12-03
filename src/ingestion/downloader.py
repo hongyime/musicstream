@@ -379,6 +379,13 @@ class DownloadOrchestrator:
         media_drive = os.environ.get("MEDIA_DIR") or os.environ.get("EXTERNAL_MEDIA_DRIVE", "/media")
         self._organiser = FileOrganiser(media_drive=media_drive)
 
+    def _lyrics_fetcher(self):
+        fetcher = getattr(self, "_lyrics", None)
+        if fetcher is None:
+            from src.ingestion.lyrics import LyricsFetcher
+            fetcher = self._lyrics = LyricsFetcher()
+        return fetcher
+
     def _provider_limiter_instance(self) -> AdaptiveProviderLimiter:
         """Return the process-wide limiter, including for test __new__ instances."""
         return getattr(self, "_provider_limiter", get_adaptive_provider_limiter())
@@ -804,6 +811,16 @@ class DownloadOrchestrator:
                             logger.warning(
                                 "Quality-cutoff step failed for track %d (non-fatal): %s",
                                 track.id, tc_exc,
+                            )
+
+                        # D: lyrics only after the cutoff, so the sidecar and
+                        # embedded text land on the file that is kept.
+                        try:
+                            self._lyrics_fetcher().enrich(final_path, track)
+                        except Exception as ly_exc:  # noqa: BLE001
+                            logger.warning(
+                                "Lyrics step failed for track %d (non-fatal): %s",
+                                track.id, ly_exc,
                             )
 
                         _clear_download_claim(track)

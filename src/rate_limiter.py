@@ -306,6 +306,7 @@ _DEFAULT_PROVIDER_CONFIGS: Dict[str, ProviderLimitConfig] = {
     "musicbrainz": ProviderLimitConfig(min_gap_s=1.0, max_gap_s=15.0, max_inflight=1),
     "acoustid": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=15.0, max_inflight=3),
     "artwork": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=30.0, max_inflight=3),
+    "lrclib": ProviderLimitConfig(min_gap_s=0.5, max_gap_s=30.0, max_inflight=2),
 }
 
 _THROTTLE_FAILURE_REASONS = {"bot_challenge", "rate_limited", "http_429", "retry_after"}
