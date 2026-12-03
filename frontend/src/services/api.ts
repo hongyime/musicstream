@@ -252,7 +252,7 @@ export const musicstreamService = {
   validateInvalidTracks: () => fetchRaw('/admin/validate-invalid-tracks', { method: 'POST' }),
   cleanupOrphansDryRun: () => fetchRaw('/admin/cleanup-orphans?dry_run=true', { method: 'POST' }),
   cleanupInvalidTracksDryRun: () => fetchRaw('/admin/cleanup-invalid-tracks?dry_run=true', { method: 'POST' }),
-  reconcileDiskDryRun: () => fetchApi<ReconcileReport>('/reconcile-disk?dry_run=true', { method: 'POST' }),
+  reconcileDiskDryRun: () => fetchApi<BackgroundJob>('/reconcile-disk?dry_run=true', { method: 'POST' }),
 
   getAuthStatus: () =>
     fetchApi<{

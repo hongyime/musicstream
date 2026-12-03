@@ -98,9 +98,13 @@ def _configure_logging() -> None:
                 pass
             root.removeHandler(h)
 
+    from src.logging_context import BenignLibrespotDisconnectFilter, TrackContextFilter
+    librespot_log = logging.getLogger("Librespot:Session")
+    if not any(isinstance(f, BenignLibrespotDisconnectFilter) for f in librespot_log.filters):
+        librespot_log.addFilter(BenignLibrespotDisconnectFilter())
+
     # Filter at root for our own loggers — keeps the contextvar lookup
     # cheap on the hot path.
-    from src.logging_context import TrackContextFilter
     track_filter = TrackContextFilter()
     # Don't double-add the filter on re-runs.
     if not any(isinstance(f, TrackContextFilter) for f in root.filters):
@@ -1347,23 +1351,32 @@ def upgrade_pass_endpoint():
 _RECONCILE_LOCK = threading.Lock()
 
 
-@app.post("/api/musicstream/reconcile-disk", dependencies=[Depends(require_auth)])
-def reconcile_disk_endpoint(dry_run: bool = True):
-    """E: link valid unowned files on disk to file-less tracks and drop
-    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
-    One run at a time: concurrent applies could link one file to two tracks."""
+def _reconcile_disk_job(dry_run: bool) -> dict[str, Any]:
+    """Runs in a worker thread; releases the lock the endpoint acquired."""
     from src.db import get_session
     from src.services import reconcile
+    try:
+        with get_session() as session:
+            return reconcile.reconcile_disk(session, str(MEDIA_DIR), dry_run=dry_run)
+    finally:
+        _RECONCILE_LOCK.release()
+
+
+@app.post("/api/musicstream/reconcile-disk", dependencies=[Depends(require_auth)])
+async def reconcile_disk_endpoint(dry_run: bool = True):
+    """E: link valid unowned files on disk to file-less tracks and drop
+    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
+    Walks the whole library, so it runs as a background job (result in
+    ``/api/musicstream/jobs/{job_id}``). One run at a time: concurrent applies
+    could link one file to two tracks."""
     if not _RECONCILE_LOCK.acquire(blocking=False):
         return ApiResponse(error="A disk reconcile is already running; try again when it finishes.")
     try:
-        with get_session() as session:
-            report = reconcile.reconcile_disk(session, str(MEDIA_DIR), dry_run=dry_run)
-            return ApiResponse(data=report)
-    except Exception as e:
-        return ApiResponse(error=str(e))
-    finally:
+        job = _start_background_job("reconcile_disk", _reconcile_disk_job, dry_run)
+    except Exception:
         _RECONCILE_LOCK.release()
+        raise
+    return ApiResponse(data={**job, "queued": True, "status_url": f"/api/musicstream/jobs/{job['job_id']}"})
 
 @app.post("/api/musicstream/discover-weekly", dependencies=[Depends(require_auth)])
 def discover_weekly_endpoint():

@@ -7,8 +7,12 @@ duplicates of the file beside them.
 Memory: the DB side is streamed in keyset chunks (``Track.id > last_id``,
 ``chunk_size`` rows, only the needed columns) instead of loading every
 unlinked Track; the disk side is one compact ``(artist, title) -> [path]``
-index. Ownership of a candidate is checked per candidate through the
-``tracks.file_path`` index, so no full owned-path set is held either.
+index. Ownership is loaded once by streaming ``tracks.file_path`` and keeping
+only paths that are in the disk index (so it is bounded by the index), instead
+of one ``file_path = ?`` query per candidate: with ~1M pending rows sharing
+artist/title with owned files, the per-candidate query made a dry run take
+hours (2026-12-03 soak). Each chunk ends its read transaction, so a long run
+never sits "idle in transaction".
 
 Safety: ``dry_run=True`` (the default) touches neither files nor rows. An
 adopted file must be readable audio of the expected length whose tags (if
@@ -89,7 +93,22 @@ def _verify_candidate(path: str, track: Track) -> bool:
     return True
 
 
-def _owned(session: Session, path: str) -> bool:
+def _owned_paths(session: Session, index: DiskIndex) -> set[str]:
+    """Paths in ``index`` that some track already owns (one streamed query)."""
+    on_disk = {p for paths in index.values() for p in paths}
+    owned: set[str] = set()
+    rows = session.execute(
+        select(Track.file_path).where(Track.file_path.isnot(None)).execution_options(yield_per=5000)
+    )
+    for (path,) in rows:
+        if path in on_disk:
+            owned.add(path)
+    session.commit()  # end the read transaction
+    return owned
+
+
+def _owned_now(session: Session, path: str) -> bool:
+    """Live ownership re-check, only for a verified candidate about to be linked."""
     return session.execute(
         select(Track.id).where(Track.file_path == path).limit(1)
     ).first() is not None
@@ -130,18 +149,25 @@ def reconcile_disk(
         raise FileNotFoundError(f"Media root is unavailable: {root}")
 
     index, orphans = _index_disk(root)
-    claimed: set[str] = set()
+    logger.info("reconcile_disk: indexed %d title keys, %d quarantine copies",
+                len(index), len(orphans))
+    claimed = _owned_paths(session, index)
     would_link = linked = rejected = 0
+    scanned = 0
 
     for chunk in _unlinked_chunks(session, chunk_size):
         for track in chunk:
             keys = {(_norm(a), _norm(track.title)) for a in (track.album_artist, track.artist) if a}
             for key in keys:
                 for path in index.get(key, ()):
-                    if path in claimed or _owned(session, path):
+                    if path in claimed:
                         continue
                     if not _verify_candidate(path, track):
                         rejected += 1
+                        continue
+                    if not dry_run and _owned_now(session, path):
+                        # A worker filed this path after the preload.
+                        claimed.add(path)
                         continue
                     claimed.add(path)
                     would_link += 1
@@ -157,12 +183,17 @@ def reconcile_disk(
                 else:
                     continue
                 break
-        if not dry_run:
-            session.commit()
+        # Commit (apply) or just end the read transaction (dry run: nothing is
+        # dirty), so a long run never holds a transaction open between chunks.
+        session.commit()
         # Drop this chunk's ORM objects so memory stays flat across 1M+ rows.
         for track in chunk:
             if track in session:
                 session.expunge(track)
+        scanned += len(chunk)
+        if scanned % (chunk_size * 100) < len(chunk):
+            logger.info("reconcile_disk: scanned %d unlinked tracks, %d would link", scanned, would_link)
+    session.commit()  # the final empty keyset SELECT opened one more read transaction
 
     duplicate_orphans = deleted_orphans = 0
     reclaimable_bytes = 0

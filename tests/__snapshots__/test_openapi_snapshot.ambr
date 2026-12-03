@@ -976,7 +976,9 @@
           'description': '''
             E: link valid unowned files on disk to file-less tracks and drop
             exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
-            One run at a time: concurrent applies could link one file to two tracks.
+            Walks the whole library, so it runs as a background job (result in
+            ``/api/musicstream/jobs/{job_id}``). One run at a time: concurrent applies
+            could link one file to two tracks.
           ''',
           'operationId': 'reconcile_disk_endpoint_api_musicstream_reconcile_disk_post',
           'parameters': list([

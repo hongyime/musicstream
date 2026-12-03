@@ -18,10 +18,13 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
+import requests
 import spotipy
+import urllib3.exceptions
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyOAuth, SpotifyPKCE
 from sqlalchemy import select
@@ -62,6 +65,18 @@ def clear_spotify_api_auth_failure() -> None:
     _spotify_api_auth_failed.clear()
 
 
+# One network blip (read timeout, reset) used to fail a whole sync; retry those
+# a couple of times with a short backoff before giving up (2026-12-03 soak).
+_TRANSIENT_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
+    requests.exceptions.Timeout,
+    requests.exceptions.ConnectionError,
+    urllib3.exceptions.TimeoutError,
+    urllib3.exceptions.ProtocolError,
+)
+_TRANSIENT_ATTEMPTS = 3
+_TRANSIENT_BACKOFF_S = 2.0
+
+
 class SpotifyScraper:
     """
     Spotify ingestion scraper.
@@ -76,10 +91,26 @@ class SpotifyScraper:
         self._provider_limiter = get_adaptive_provider_limiter()
         self._sp: Optional[spotipy.Spotify] = None
 
+    def _observe(self, callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """One rate-limited Spotify call, retrying transient network errors."""
+        for attempt in range(1, _TRANSIENT_ATTEMPTS + 1):
+            try:
+                return self._provider_limiter.observe_call("spotify_api", callback, *args, **kwargs)
+            except _TRANSIENT_NETWORK_ERRORS as exc:
+                if attempt == _TRANSIENT_ATTEMPTS:
+                    raise
+                logger.info(
+                    "Spotify %s network error (%s); retry %d/%d",
+                    getattr(callback, "__name__", "call"), exc, attempt, _TRANSIENT_ATTEMPTS - 1,
+                )
+                time.sleep(_TRANSIENT_BACKOFF_S * attempt)
+        raise AssertionError("unreachable")  # pragma: no cover
+
     def _spotify_call(self, callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Make one silent token-refresh retry for an otherwise valid-looking 401."""
+        """Make one silent token-refresh retry for an otherwise valid-looking 401;
+        transient network errors are retried inside ``_observe``."""
         try:
-            result = self._provider_limiter.observe_call("spotify_api", callback, *args, **kwargs)
+            result = self._observe(callback, *args, **kwargs)
         except spotipy.SpotifyException as exc:
             if getattr(exc, "http_status", None) != 401:
                 raise
@@ -92,7 +123,7 @@ class SpotifyScraper:
 
             retry_callback = getattr(self.sp, callback.__name__)
             try:
-                result = self._provider_limiter.observe_call("spotify_api", retry_callback, *args, **kwargs)
+                result = self._observe(retry_callback, *args, **kwargs)
             except Exception:
                 _spotify_api_auth_failed.set()
                 raise

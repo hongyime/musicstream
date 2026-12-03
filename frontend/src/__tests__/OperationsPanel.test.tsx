@@ -53,21 +53,27 @@ describe('OperationsPanel', () => {
     expect(posts).toEqual(['/api/musicstream/backup']);
   });
 
-  it('previews a disk reconcile dry run', async () => {
+  it('starts a disk reconcile dry run as a background job', async () => {
     const posts: string[] = [];
     baseHandlers(posts);
     server.use(http.post('/api/musicstream/reconcile-disk', ({ request }) => {
       posts.push(new URL(request.url).search);
-      return HttpResponse.json(ok({
-        dry_run: true, would_link: 12, linked: 0, rejected: 2, duplicate_orphans: 3,
-        kept_orphans: 1, reclaimable_gb: 1.5,
-      }));
+      return HttpResponse.json(ok({ job_id: 'r1', kind: 'reconcile_disk', status: 'queued' }));
     }));
     renderWithQuery(<OperationsPanel />);
     await userEvent.click(screen.getByRole('button', { name: 'Reconcile disk (dry run)' }));
-    const toast = await screen.findByRole('status');
-    expect(toast).toHaveTextContent(/would link 12/);
-    expect(toast).toHaveTextContent(/1.5 GB reclaimable/);
+    expect(await screen.findByRole('status')).toHaveTextContent(/reconcile disk \(dry run\) started/i);
     expect(posts).toEqual(['?dry_run=true']);
+  });
+
+  it('shows a finished reconcile report in the jobs list', async () => {
+    baseHandlers([]);
+    server.use(http.get('/api/musicstream/jobs', () => HttpResponse.json(ok({ items: [{
+      job_id: 'r1', kind: 'reconcile_disk', status: 'completed', queued_at: '', started_at: '', completed_at: '',
+      error: null, result: { dry_run: true, would_link: 12, linked: 0, rejected: 2, duplicate_orphans: 3,
+        kept_orphans: 1, reclaimable_gb: 1.5 },
+    }] }))));
+    renderWithQuery(<OperationsPanel />);
+    expect(await screen.findByText(/would link 12/)).toHaveTextContent(/1.5 GB reclaimable/);
   });
 });
