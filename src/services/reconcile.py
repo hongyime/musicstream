@@ -107,6 +107,13 @@ def _owned_paths(session: Session, index: DiskIndex) -> set[str]:
     return owned
 
 
+def _owned_now(session: Session, path: str) -> bool:
+    """Live ownership re-check, only for a verified candidate about to be linked."""
+    return session.execute(
+        select(Track.id).where(Track.file_path == path).limit(1)
+    ).first() is not None
+
+
 def _unlinked_chunks(session: Session, chunk_size: int):
     last_id = 0
     while True:
@@ -157,6 +164,10 @@ def reconcile_disk(
                         continue
                     if not _verify_candidate(path, track):
                         rejected += 1
+                        continue
+                    if not dry_run and _owned_now(session, path):
+                        # A worker filed this path after the preload.
+                        claimed.add(path)
                         continue
                     claimed.add(path)
                     would_link += 1

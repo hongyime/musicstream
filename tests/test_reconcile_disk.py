@@ -203,3 +203,18 @@ def test_dry_run_does_not_hold_a_transaction_across_chunks(session, library, mon
     reconcile.reconcile_disk(session, str(library["media"]), dry_run=True, chunk_size=2)
     assert open_between_chunks and not any(open_between_chunks)
     assert not session.in_transaction()
+
+
+def test_apply_rechecks_ownership_before_linking(session, library, monkeypatch):
+    """A worker can file a path after the owned-path preload; apply must not
+    link that same file to a second track."""
+    from src.services import reconcile
+
+    monkeypatch.setattr(reconcile, "_owned_paths", lambda sess, index: set())
+    _track(session, "spotify:track:worker", title="Good Song", artist="Band", album="Other",
+           duration_ms=180_000, file_path=str(library["good"]), status=TrackStatus.DOWNLOADED.value)
+    session.commit()
+    report = reconcile.reconcile_disk(session, str(library["media"]), dry_run=False)
+    session.expire_all()
+    assert session.get(Track, library["good_id"]).file_path is None
+    assert report["linked"] == 0
