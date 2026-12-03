@@ -138,3 +138,48 @@ def test_weekly_export_uses_iso_year_at_new_year_boundary(tmp_path, session, mon
 
     monkeypatch.setattr(m3u, "dt", BoundaryDateTime)
     assert m3u.export_weekly_discovery(session, str(tmp_path)) is not None
+
+
+# ── A3: POSIX drive-letter guard + Navidrome .nsp export ────────────────────
+
+def test_windows_drive_export_dir_is_ignored_on_posix(tmp_path, monkeypatch):
+    import os
+    from src.discovery import m3u_export
+
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "PLAYLISTS_EXPORT_DIR", "Y:/playlists")
+    monkeypatch.setattr(config, "EXTERNAL_MEDIA_DRIVE", "Y:/music")
+    monkeypatch.setattr(config, "MEDIA_DIR", "/media")
+
+    assert m3u_export.export_playlist("Weekly", [("/media/a/b.mp3", "A", "B", 1000)]) is None
+    assert list(tmp_path.iterdir()) == [], "must not create a relative 'Y:' directory"
+    # Host-path mapping for m3u entries is unaffected by the guard.
+    assert m3u_export._to_host_path("/media/a/b.mp3") == "Y:/music/a/b.mp3"
+
+
+def test_export_nsp_writes_utf8_smart_playlist(tmp_path):
+    import json
+    from src.discovery.m3u_export import export_nsp
+
+    out = export_nsp("週間 Mix", [("/m/1.mp3", "宇多田ヒカル", "First Love", 1000),
+                                  ("/m/2.mp3", "Band", 'Quote "x"', None)], export_dir=str(tmp_path))
+    raw = out.read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+    doc = json.loads(raw.decode("utf-8"))
+    assert out.name == "週間 Mix.nsp"
+    assert doc["name"] == "週間 Mix"
+    assert {"all": [{"is": {"title": "First Love"}}, {"is": {"artist": "宇多田ヒカル"}}]} in doc["any"]
+    assert len(doc["any"]) == 2
+
+
+def test_nsp_written_beside_m3u_only_when_enabled(tmp_path, monkeypatch):
+    from src.discovery.m3u_export import export_playlist
+
+    entries = [("/m/1.mp3", "A", "T", 1000)]
+    monkeypatch.delenv("EXPORT_NSP", raising=False)
+    export_playlist("P", entries, export_dir=str(tmp_path))
+    assert not (tmp_path / "P.nsp").exists()
+    monkeypatch.setenv("EXPORT_NSP", "true")
+    export_playlist("P", entries, export_dir=str(tmp_path))
+    assert (tmp_path / "P.nsp").exists() and (tmp_path / "P.m3u").exists()
