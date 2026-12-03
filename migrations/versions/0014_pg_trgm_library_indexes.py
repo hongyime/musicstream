@@ -13,7 +13,21 @@ down_revision = "0013"
 branch_labels = None
 depends_on = None
 
-_COLUMNS = ("title", "artist", "album")
+# Literal statements (no string formatting) per index: name -> (create, drop).
+_INDEXES = {
+    "ix_tracks_title_trgm": (
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tracks_title_trgm ON tracks USING gin (title gin_trgm_ops)",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_tracks_title_trgm",
+    ),
+    "ix_tracks_artist_trgm": (
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tracks_artist_trgm ON tracks USING gin (artist gin_trgm_ops)",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_tracks_artist_trgm",
+    ),
+    "ix_tracks_album_trgm": (
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tracks_album_trgm ON tracks USING gin (album gin_trgm_ops)",
+        "DROP INDEX CONCURRENTLY IF EXISTS ix_tracks_album_trgm",
+    ),
+}
 
 
 def _invalid_index(name: str) -> bool:
@@ -30,16 +44,13 @@ def _invalid_index(name: str) -> bool:
 def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
     with op.get_context().autocommit_block():
-        for column in _COLUMNS:
-            if _invalid_index(f"ix_tracks_{column}_trgm"):
-                op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS ix_tracks_{column}_trgm")
-            op.execute(
-                f"CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_tracks_{column}_trgm "
-                f"ON tracks USING gin ({column} gin_trgm_ops)"
-            )
+        for name, (create_sql, drop_sql) in _INDEXES.items():
+            if _invalid_index(name):
+                op.execute(drop_sql)
+            op.execute(create_sql)
 
 
 def downgrade() -> None:
     with op.get_context().autocommit_block():
-        for column in _COLUMNS:
-            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS ix_tracks_{column}_trgm")
+        for _create_sql, drop_sql in _INDEXES.values():
+            op.execute(drop_sql)
