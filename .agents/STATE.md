@@ -1,7 +1,9 @@
-## 2026-12-03 — Phase 2 complete (branch feat/execution-plan-phase2-3)
-- Done: B1 spotdl retired + pre-download duration filter + keyset sweep; B3 MB 503 storm (ProviderThrottleError, shared CB, album cache, AcoustID gate); A2 scraper snapshot trust; C3 pg_trgm 0014 + deep-health UI + inline toasts (18 RTL/MSW tests); D LRCLIB lyrics (opt-in, 50% hit rate < 65% gate, stays off); E streamed disk reconcile + endpoint.
-- Next: Phase 3 F1/F2 (read-only/isolated spikes, no compose/chrome-service edits) -> A3; then PR + merge.
-- Awaiting user approval: host systemd unit fix and daemon rebuild/redeploy (uvicorn bump, migration 0014, Human Evals).
+## 2026-12-03 — Phases 0–3 code complete (branch feat/execution-plan-phase2-3, PR pending merge)
+- Phase 2 done: B1, B3, A2, C3, D, E. Phase 3: A3 done; F1 spike done; F2 code done (tier is opt-in and not wired in).
+- F1 result (50 failed IDs, read-only probe in the daemon container): with cookies 48/50 ok, cookie-less 0/50 (all bot challenges). Keep cookies + Chrome service; no cookie-free change.
+- F2 live spike BLOCKED: needs a Soulseek account (Secure Vault) and user OK for P2P sharing; slskd container not started.
+- Awaiting user approval: host systemd unit fix (/media/ultra-touch -> seagate path) and daemon rebuild/redeploy (uvicorn bump, migration 0014 CONCURRENTLY, Human Evals).
+- Lyrics stay off (LRCLIB 50% hit < 65% gate).
 
 # STATE
 ## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
