@@ -1,7 +1,7 @@
-## 2026-12-03 — Phase 2 in progress (branch feat/execution-plan-phase2-3)
-- Done: B1 (2ded74d spotdl retired, match_filter pre-download duration veto, single executor + keyset sweep; curl-cffi now explicit yt-dlp extra), B3 (f95fc2f ProviderThrottleError, shared MB circuit breaker, album release cache, AcoustID gate), A2 (scraper snapshot trust + bounded liked-artist expand).
-- Next: C3 → D → E, then Phase 3 F1/F2 (read-only spikes) → A3; then PR + merge.
-- Awaiting user approval: host systemd unit fix (/media/ultra-touch → seagate path) and daemon rebuild/redeploy (needed for uvicorn bump + Human Evals).
+## 2026-12-03 — Phase 2 complete (branch feat/execution-plan-phase2-3)
+- Done: B1 spotdl retired + pre-download duration filter + keyset sweep; B3 MB 503 storm (ProviderThrottleError, shared CB, album cache, AcoustID gate); A2 scraper snapshot trust; C3 pg_trgm 0014 + deep-health UI + inline toasts (18 RTL/MSW tests); D LRCLIB lyrics (opt-in, 50% hit rate < 65% gate, stays off); E streamed disk reconcile + endpoint.
+- Next: Phase 3 F1/F2 (read-only/isolated spikes, no compose/chrome-service edits) -> A3; then PR + merge.
+- Awaiting user approval: host systemd unit fix and daemon rebuild/redeploy (uvicorn bump, migration 0014, Human Evals).
 
 # STATE
 ## Current task - execute docs/execution-plan-2026-12-02.md (TDD), started 2026-12-03
