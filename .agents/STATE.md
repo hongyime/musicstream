@@ -1,4 +1,7 @@
 # STATE
+## 2026-12-04 — live on main 622d7f2 (3410 daemon restarted 06:47 +08)
+- Soak findings fixed (#181 + 622d7f2): Spotify sync retries transient network errors; disk reconcile runs as a background job, loads owned paths once, ends its transaction per chunk, probes each file once (old version read 132 GB in 7.5 h at prod scale); librespot socket-drop logged as INFO.
+- The reconcile speedup has not yet been timed end to end at production scale (check stopped at user request).
 ## 2026-12-03 — Execution plan done; deployed (main a52af91 + this PR)
 - PR #178 merged (merge a52af91): Phases 0–3 (B1 B3 A2 C3 D E A3, F1 spike, F2 code).
 - Deployed on 3410 13:05 +08: daemon rebuilt/restarted, migration 0014 applied (3 trigram indexes valid), /health/deep 200, spotdl gone, uvicorn 0.55.0. Pre-migration backup in ~/backups/musicstream/.
