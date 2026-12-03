@@ -52,4 +52,22 @@ describe('OperationsPanel', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/backup started/i);
     expect(posts).toEqual(['/api/musicstream/backup']);
   });
+
+  it('previews a disk reconcile dry run', async () => {
+    const posts: string[] = [];
+    baseHandlers(posts);
+    server.use(http.post('/api/musicstream/reconcile-disk', ({ request }) => {
+      posts.push(new URL(request.url).search);
+      return HttpResponse.json(ok({
+        dry_run: true, would_link: 12, linked: 0, rejected: 2, duplicate_orphans: 3,
+        kept_orphans: 1, reclaimable_gb: 1.5,
+      }));
+    }));
+    renderWithQuery(<OperationsPanel />);
+    await userEvent.click(screen.getByRole('button', { name: 'Reconcile disk (dry run)' }));
+    const toast = await screen.findByRole('status');
+    expect(toast).toHaveTextContent(/would link 12/);
+    expect(toast).toHaveTextContent(/1.5 GB reclaimable/);
+    expect(posts).toEqual(['?dry_run=true']);
+  });
 });

@@ -971,6 +971,65 @@
           'summary': 'Get Metrics',
         }),
       }),
+      '/api/musicstream/reconcile-disk': dict({
+        'post': dict({
+          'description': '''
+            E: link valid unowned files on disk to file-less tracks and drop
+            exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports.
+          ''',
+          'operationId': 'reconcile_disk_endpoint_api_musicstream_reconcile_disk_post',
+          'parameters': list([
+            dict({
+              'in': 'query',
+              'name': 'dry_run',
+              'required': False,
+              'schema': dict({
+                'default': True,
+                'title': 'Dry Run',
+                'type': 'boolean',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Reconcile Disk Endpoint',
+        }),
+      }),
       '/api/musicstream/saved-albums-sync': dict({
         'post': dict({
           'operationId': 'trigger_saved_albums_api_musicstream_saved_albums_sync_post',

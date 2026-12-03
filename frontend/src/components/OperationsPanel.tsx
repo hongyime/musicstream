@@ -1,11 +1,16 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { musicstreamService, type BackgroundJob } from '../services/api';
+import { musicstreamService, type BackgroundJob, type ReconcileReport } from '../services/api';
 import { Button } from './Button';
 import { InlineConfirm, InlineToast } from './InlineToast';
 import { useInlineToast } from '../hooks/useInlineToast';
 
-interface Operation { label: string; run: () => Promise<unknown>; confirm?: string }
+interface Operation {
+  label: string;
+  run: () => Promise<unknown>;
+  confirm?: string;
+  describe?: (result: unknown) => string;
+}
 
 export function OperationsPanel() {
   const queryClient = useQueryClient();
@@ -20,7 +25,7 @@ export function OperationsPanel() {
   const action = useMutation({
     mutationFn: ({ run }: Operation) => run(),
     onSuccess: (_data, operation) => {
-      show(`${operation.label} started.`);
+      show(operation.describe ? operation.describe(_data) : `${operation.label} started.`);
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },
     onError: (error: Error, operation) => show(`${operation.label} failed: ${error.message}`, 'error'),
@@ -40,6 +45,15 @@ export function OperationsPanel() {
     { label: 'Validate metadata', run: musicstreamService.validateInvalidTracks },
     { label: 'Inspect orphans', run: musicstreamService.cleanupOrphansDryRun },
     { label: 'Inspect invalid', run: musicstreamService.cleanupInvalidTracksDryRun },
+    {
+      label: 'Reconcile disk (dry run)',
+      run: musicstreamService.reconcileDiskDryRun,
+      describe: (r) => {
+        const report = r as ReconcileReport;
+        return `Dry run: would link ${report.would_link} file(s), rejected ${report.rejected}, ` +
+          `${report.duplicate_orphans} duplicate orphan(s) — ${report.reclaimable_gb} GB reclaimable.`;
+      },
+    },
   ];
   const run = (operation: Operation) => {
     if (operation.confirm) setPending(operation);

@@ -1344,6 +1344,19 @@ def upgrade_pass_endpoint():
     except Exception as e:
         return ApiResponse(error=str(e))
 
+@app.post("/api/musicstream/reconcile-disk", dependencies=[Depends(require_auth)])
+def reconcile_disk_endpoint(dry_run: bool = True):
+    """E: link valid unowned files on disk to file-less tracks and drop
+    exact-duplicate ``.orphan-*`` copies. ``dry_run=true`` (default) only reports."""
+    from src.db import get_session
+    from src.services import reconcile
+    try:
+        with get_session() as session:
+            report = reconcile.reconcile_disk(session, str(MEDIA_DIR), dry_run=dry_run)
+            return ApiResponse(data=report)
+    except Exception as e:
+        return ApiResponse(error=str(e))
+
 @app.post("/api/musicstream/discover-weekly", dependencies=[Depends(require_auth)])
 def discover_weekly_endpoint():
     """§W3 T21–T23: fetch LB weekly playlists, resolve, queue missing, export m3u."""

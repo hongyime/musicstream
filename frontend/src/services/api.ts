@@ -155,6 +155,16 @@ export async function getDeepHealth(): Promise<DeepHealth> {
   return (await response.json()) as DeepHealth;
 }
 
+export interface ReconcileReport {
+  dry_run: boolean;
+  would_link: number;
+  linked: number;
+  rejected: number;
+  duplicate_orphans: number;
+  kept_orphans: number;
+  reclaimable_gb: number;
+}
+
 export interface BackgroundJob {
   job_id: string;
   kind: string;
@@ -242,6 +252,7 @@ export const musicstreamService = {
   validateInvalidTracks: () => fetchRaw('/admin/validate-invalid-tracks', { method: 'POST' }),
   cleanupOrphansDryRun: () => fetchRaw('/admin/cleanup-orphans?dry_run=true', { method: 'POST' }),
   cleanupInvalidTracksDryRun: () => fetchRaw('/admin/cleanup-invalid-tracks?dry_run=true', { method: 'POST' }),
+  reconcileDiskDryRun: () => fetchApi<ReconcileReport>('/reconcile-disk?dry_run=true', { method: 'POST' }),
 
   getAuthStatus: () =>
     fetchApi<{
