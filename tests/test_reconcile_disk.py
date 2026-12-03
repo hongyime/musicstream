@@ -99,7 +99,20 @@ def test_streams_db_rows_in_keyset_chunks(session, library, query_counter):
     assert all("LIMIT" in q for q in keyset)
 
 
-def test_reconcile_disk_endpoint_defaults_to_dry_run(monkeypatch, tmp_path):
+def _run_endpoint(daemon, **kw):
+    import asyncio
+
+    async def main():
+        resp = await daemon.reconcile_disk_endpoint(**kw)
+        if resp.data and resp.data.get("job_id"):
+            await daemon._manual_jobs[resp.data["job_id"]]["task"]
+            return resp, daemon._manual_jobs[resp.data["job_id"]]
+        return resp, None
+
+    return asyncio.run(main())
+
+
+def test_reconcile_disk_endpoint_runs_a_dry_run_background_job(monkeypatch, tmp_path):
     from contextlib import contextmanager
     from unittest.mock import MagicMock
 
@@ -110,7 +123,7 @@ def test_reconcile_disk_endpoint_defaults_to_dry_run(monkeypatch, tmp_path):
     seen = {}
 
     def fake(session, media_root, *, dry_run=True, chunk_size=1000):
-        seen.update(media_root=media_root, dry_run=dry_run)
+        seen.update(media_root=media_root, dry_run=dry_run, locked=daemon._RECONCILE_LOCK.locked())
         return {"dry_run": dry_run, "would_link": 3}
 
     @contextmanager
@@ -121,9 +134,11 @@ def test_reconcile_disk_endpoint_defaults_to_dry_run(monkeypatch, tmp_path):
     monkeypatch.setattr("src.db.get_session", fake_session)
     monkeypatch.setattr(daemon, "MEDIA_DIR", tmp_path)
 
-    resp = daemon.reconcile_disk_endpoint()
-    assert resp.data == {"dry_run": True, "would_link": 3}
-    assert seen == {"media_root": str(tmp_path), "dry_run": True}
+    resp, job = _run_endpoint(daemon)
+    assert resp.data["kind"] == "reconcile_disk" and resp.data["status_url"].endswith(resp.data["job_id"])
+    assert job["status"] == "completed" and job["result"] == {"dry_run": True, "would_link": 3}
+    assert seen == {"media_root": str(tmp_path), "dry_run": True, "locked": True}
+    assert not daemon._RECONCILE_LOCK.locked(), "lock must be released when the job ends"
     route = next(r for r in daemon.app.routes if getattr(r, "path", "") == "/api/musicstream/reconcile-disk")
     assert "POST" in route.methods
 
@@ -147,7 +162,44 @@ def test_reconcile_endpoint_rejects_concurrent_runs(monkeypatch):
 
     assert daemon._RECONCILE_LOCK.acquire(blocking=False)
     try:
-        resp = daemon.reconcile_disk_endpoint(dry_run=False)
+        resp, job = _run_endpoint(daemon, dry_run=False)
     finally:
         daemon._RECONCILE_LOCK.release()
+    assert job is None
     assert resp.data is None and "already running" in resp.error
+
+
+def test_owned_checks_do_not_query_per_candidate(session, library, query_counter):
+    """1M pending rows sharing artist/title with owned files must not cost one
+    `file_path = ?` query each (2026-12-03 soak: >2 h dry run)."""
+    from src.services.reconcile import reconcile_disk
+
+    for i in range(30):
+        _track(session, f"spotify:track:dupe{i}", title="Owned", artist="Band", album=f"Comp {i}",
+               duration_ms=120_000)
+    session.commit()
+    with query_counter(session.get_bind()) as queries:
+        report = reconcile_disk(session, str(library["media"]), dry_run=True, chunk_size=10)
+    per_path = [q for q in queries if "tracks.file_path =" in q]
+    assert per_path == []
+    assert report["would_link"] == 1
+
+
+def test_dry_run_does_not_hold_a_transaction_across_chunks(session, library, monkeypatch):
+    from src.services import reconcile
+
+    for i in range(5):
+        _track(session, f"spotify:track:x{i}", title=f"Nope {i}", artist="Band")
+    session.commit()
+    open_between_chunks: list[bool] = []
+    real_chunks = reconcile._unlinked_chunks
+
+    def spy(sess, size):
+        for chunk in real_chunks(sess, size):
+            yield chunk
+            open_between_chunks.append(sess.in_transaction())
+
+    monkeypatch.setattr(reconcile, "_unlinked_chunks", spy)
+    reconcile.reconcile_disk(session, str(library["media"]), dry_run=True, chunk_size=2)
+    assert open_between_chunks and not any(open_between_chunks)
+    assert not session.in_transaction()

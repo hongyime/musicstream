@@ -5,6 +5,11 @@ import { Button } from './Button';
 import { InlineConfirm, InlineToast } from './InlineToast';
 import { useInlineToast } from '../hooks/useInlineToast';
 
+function describeReconcile(report: ReconcileReport): string {
+  return `${report.dry_run ? 'Dry run: would link' : 'Linked'} ${report.dry_run ? report.would_link : report.linked} file(s), ` +
+    `rejected ${report.rejected}, ${report.duplicate_orphans} duplicate orphan(s) — ${report.reclaimable_gb} GB reclaimable.`;
+}
+
 interface Operation {
   label: string;
   run: () => Promise<unknown>;
@@ -45,15 +50,9 @@ export function OperationsPanel() {
     { label: 'Validate metadata', run: musicstreamService.validateInvalidTracks },
     { label: 'Inspect orphans', run: musicstreamService.cleanupOrphansDryRun },
     { label: 'Inspect invalid', run: musicstreamService.cleanupInvalidTracksDryRun },
-    {
-      label: 'Reconcile disk (dry run)',
-      run: musicstreamService.reconcileDiskDryRun,
-      describe: (r) => {
-        const report = r as ReconcileReport;
-        return `Dry run: would link ${report.would_link} file(s), rejected ${report.rejected}, ` +
-          `${report.duplicate_orphans} duplicate orphan(s) — ${report.reclaimable_gb} GB reclaimable.`;
-      },
-    },
+    // Walks the whole library, so it runs as a background job; its report
+    // appears in the jobs list below when it finishes.
+    { label: 'Reconcile disk (dry run)', run: musicstreamService.reconcileDiskDryRun },
   ];
   const run = (operation: Operation) => {
     if (operation.confirm) setPending(operation);
@@ -91,6 +90,9 @@ export function OperationsPanel() {
             <span className="font-mono text-muted">{job.kind}</span>
             <span className={job.status === 'failed' ? 'text-error' : 'text-secondary'}>{job.status}</span>
             {job.error && <span className="text-error truncate">{job.error}</span>}
+            {job.kind === 'reconcile_disk' && job.status === 'completed' && job.result != null && (
+              <span className="text-secondary truncate">{describeReconcile(job.result as ReconcileReport)}</span>
+            )}
           </div>
         ))}
         {!jobs?.items.length && <span className="text-muted">No manual jobs yet.</span>}
