@@ -218,3 +218,25 @@ def test_apply_rechecks_ownership_before_linking(session, library, monkeypatch):
     session.expire_all()
     assert session.get(Track, library["good_id"]).file_path is None
     assert report["linked"] == 0
+
+
+def test_each_file_is_probed_once_across_duplicate_candidates(session, library, monkeypatch):
+    """Hundreds of pending tracks share titles with compilation files; each file
+    must be read once, not once per candidate (2026-12-04: 132 GB read, 7.5 h)."""
+    import mutagen
+    from src.services import reconcile
+
+    for i in range(25):
+        _track(session, f"spotify:track:stubdupe{i}", title="Stub Song", artist="Band",
+               album=f"Comp {i}", duration_ms=180_000)
+    session.commit()
+    opened: list[str] = []
+    real = mutagen.File
+
+    def counting(path, *a, **k):
+        opened.append(str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(mutagen, "File", counting)
+    reconcile.reconcile_disk(session, str(library["media"]), dry_run=True)
+    assert opened.count(str(library["stub"])) == 1
