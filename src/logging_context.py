@@ -37,6 +37,20 @@ class TrackContextFilter(logging.Filter):
         return True
 
 
+class BenignLibrespotDisconnectFilter(logging.Filter):
+    """librespot logs a dropped Spotify socket as CRITICAL, then reconnects
+    within seconds (~4/hour). Report it as WARNING so errors.log only shows
+    real failures. Other librespot records pass through unchanged."""
+
+    _BENIGN = "Failed reading packet!"
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
+        if record.levelno > logging.WARNING and str(record.msg).startswith(self._BENIGN):
+            record.levelno = logging.WARNING
+            record.levelname = "WARNING"
+        return True
+
+
 @contextmanager
 def track_context(track_id: int) -> Iterator[None]:
     """Push track_id onto the current context for the duration of the block."""
