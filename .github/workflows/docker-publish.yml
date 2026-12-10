@@ -71,7 +71,7 @@ jobs:
           docker pull "$ref"
           docker run --rm --entrypoint python "$ref" -c 'import importlib.metadata as m; names={d.metadata.get("Name", "").lower().replace("_", "-") for d in m.distributions()}; banned={"pytest", "pytest-cov", "pytest-asyncio", "hypothesis", "mypy", "ruff", "ast-serialize"}; found=sorted(names & banned); assert not found, found; print("Production development-tool exclusion passed")'
       - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.image.outputs.name }}:sha-${GITHUB_SHA::7}
           format: table
