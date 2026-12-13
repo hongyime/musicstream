@@ -1,0 +1,8 @@
+vulnerabilities:
+  - id: CVE-2025-47273
+    purls:
+      - pkg:pypi/setuptools@70.3.0
+    statement: >-
+      The official Python image SBOM retains this package from a lower layer;
+      the final image's Python environment contains only setuptools 84.2.1.
+      Keep this exception scoped to the stale package URL, not the CVE globally.

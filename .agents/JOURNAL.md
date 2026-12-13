@@ -177,3 +177,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-13 Compute the short image SHA in a shell step and pass it through a GitHub Actions expression; Trivy's `with` input does not perform shell expansion, which left an invalid literal image reference.
 - 2026-12-13 Pin a patched setuptools in runtime requirements because Trivy identified bundled 70.3.0 as affected by HIGH CVE-2025-47273; use a fixed release above the scanner's 78.1.1 minimum.
 - 2026-12-13 Force each release image build to pull mutable base tags; Trivy traced a stale vulnerable setuptools SBOM entry to cached Python base layers, while the current upstream base no longer includes it.
+- 2026-12-13 Scope the Trivy exception to the stale setuptools 70.3.0 PURL only; the final image contains patched 84.2.1, so a CVE-wide ignore would unnecessarily mask future affected versions.
