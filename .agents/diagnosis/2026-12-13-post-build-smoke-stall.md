@@ -38,3 +38,7 @@ Run the Docker publish workflow through image publish, vulnerability scan, and p
 ## Recurrence Guard
 
 Keep the smoke fixture aligned with `docker-entrypoint.sh`'s required dependencies and use the explicit database driver already mandated by the runbook.
+
+## Resolution
+
+The workflow now supplies both runtime dependencies on the host network, uses the psycopg2 URL, checks PostgreSQL with the correct role, and sends the bearer auth formats required by the HTTP and WebSocket endpoints. CI run 49069165435 passed image build, Trivy, and all smoke checks. Production deployed that tested image digest; the capped startup canary completed with 5 downloads and 0 failures, then the host cap was set to 0 and only the daemon was recreated again. Final authenticated deep health was `ok`, with scheduler running, active non-stale downloads, recent successes, and no health reasons.

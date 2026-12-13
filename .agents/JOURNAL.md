@@ -181,3 +181,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-13 Make the publish smoke test mount a temporary media directory with its required ready marker; the build/scan succeeded but smoke startup was blocked by the fixture missing that production readiness contract.
 - 2026-12-13 Make the ephemeral smoke media directory writable by the container's non-root service user; the readiness marker was fixed, revealing the next accurate startup guard in the test fixture.
 - 2026-12-13 Keep the post-build smoke aligned with the daemon entrypoint's required dependencies and explicit psycopg2 driver so CI validates real production startup rather than timing out on missing services.
+- 2026-12-13 Deploy the exact smoke-verified image and restore uncapped processing only after all five canary tracks succeeded, protecting the live queue while honoring the request to resume normal downloads.
