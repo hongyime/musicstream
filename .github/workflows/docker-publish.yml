@@ -170,11 +170,19 @@ jobs:
       - name: Smoke checks
         run: |
           set -euo pipefail
+          echo "Checking daemon health"
           curl -fsS http://localhost:9079/health
+          echo "Checking OpenAPI"
           curl -fsS http://localhost:9079/openapi.json >/dev/null
+          echo "Checking frontend"
           curl -fsS http://localhost:9079/ >/dev/null
-          curl -fsS -H "Authorization: Bearer smoke-token" http://localhost:9079/api/musicstream/stats >/dev/null
+          echo "Checking authenticated stats"
+          curl -fsS --fail-with-body \
+            -H "Authorization: Bearer smoke-token" \
+            http://localhost:9079/api/musicstream/stats >/dev/null
+          echo "Checking deep health"
           curl -fsS http://localhost:9079/health/deep || true
+          echo "Checking authenticated WebSocket"
           node -e "const ws=new WebSocket('ws://localhost:9079/ws/health');ws.onopen=()=>{console.log('ws ok');ws.close();process.exit(0)};ws.onerror=()=>process.exit(1);setTimeout(()=>process.exit(1),8000)"
       - name: Stop
         if: always()
