@@ -142,6 +142,7 @@ jobs:
           docker pull "$ref"
           media_dir="$RUNNER_TEMP/musicstream-media"
           mkdir -p "$media_dir"
+          chmod 0777 "$media_dir"
           touch "$media_dir/.musicstream-ready"
           docker run -d --name smoke \
             --network host \

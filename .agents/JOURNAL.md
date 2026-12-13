@@ -179,3 +179,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-13 Force each release image build to pull mutable base tags; Trivy traced a stale vulnerable setuptools SBOM entry to cached Python base layers, while the current upstream base no longer includes it.
 - 2026-12-13 Scope the Trivy exception to the stale setuptools 70.3.0 PURL only; the final image contains patched 84.2.1, so a CVE-wide ignore would unnecessarily mask future affected versions.
 - 2026-12-13 Make the publish smoke test mount a temporary media directory with its required ready marker; the build/scan succeeded but smoke startup was blocked by the fixture missing that production readiness contract.
+- 2026-12-13 Make the ephemeral smoke media directory writable by the container's non-root service user; the readiness marker was fixed, revealing the next accurate startup guard in the test fixture.
