@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 from sqlalchemy import create_engine, inspect
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from src.models import (
@@ -21,6 +22,7 @@ from src.models import (
     DaemonRun,
     DownloadAttempt,
     LbRecommendation,
+    RunTrackOutcome,
     Source,
     SourceType,
     Track,
@@ -317,3 +319,40 @@ class TestDaemonRunModel:
         assert run.tracks_downloaded == 0
         assert run.tracks_failed == 0
         assert run.tracks_requeued == 0
+
+
+class TestRunTrackOutcomeModel:
+    def test_outcome_columns_and_attempt_run_link_exist(self, engine):
+        inspector = inspect(engine)
+        outcome_columns = {column["name"] for column in inspector.get_columns("run_track_outcomes")}
+        attempt_columns = {column["name"] for column in inspector.get_columns("download_attempts")}
+        assert {
+            "id", "daemon_run_id", "track_id", "outcome",
+            "pipeline_outcome", "error", "completed_at",
+        } <= outcome_columns
+        assert "daemon_run_id" in attempt_columns
+
+    def test_run_track_outcome_is_unique(self, session):
+        run = DaemonRun(started_at=_utcnow(), run_type="scheduled")
+        track = _make_track(session, spotify_uri="spotify:track:unique_run_outcome")
+        session.add(run)
+        session.flush()
+        outcome = RunTrackOutcome(
+            daemon_run_id=run.id,
+            track_id=track.id,
+            outcome="succeeded",
+            pipeline_outcome="success",
+            completed_at=_utcnow(),
+        )
+        session.add(outcome)
+        session.flush()
+        session.add(RunTrackOutcome(
+            daemon_run_id=run.id,
+            track_id=track.id,
+            outcome="failed",
+            pipeline_outcome="transient_failure",
+            completed_at=_utcnow(),
+        ))
+
+        with pytest.raises(IntegrityError):
+            session.flush()

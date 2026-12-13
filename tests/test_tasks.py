@@ -11,7 +11,14 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.models import DownloadAttempt, DownloadAttemptAggregate, Track, TrackStatus  # noqa: E402
+from src.models import (
+    DaemonRun,
+    DownloadAttempt,
+    DownloadAttemptAggregate,
+    RunTrackOutcome,
+    Track,
+    TrackStatus,
+)  # noqa: E402
 from src.core import tasks  # noqa: E402
 from src.core.tasks import reset_failed_tracks, reset_orphaned_downloads  # noqa: E402
 
@@ -29,7 +36,7 @@ def _track(session, uri, status, attempt_count):
         claimed_at=datetime.now(timezone.utc),
         heartbeat_at=datetime.now(timezone.utc),
         claim_owner="worker:test",
-        daemon_run_id=123,
+        daemon_run_id=None,
     )
     session.add(t)
     session.flush()
@@ -59,6 +66,7 @@ class TestResetFailedTracks:
 
     def test_clears_attempt_count_on_failed(self, session):
         t = _track(session, "spotify:track:rf1", "failed", attempt_count=25)
+        t.daemon_run_id = 123
         t.content_failure_passes = 6
         t.transient_failure_passes = 4
         t.consecutive_failed_passes = 6
@@ -204,6 +212,34 @@ class TestResetOrphanedDownloads:
         assert active.status == TrackStatus.PENDING.value
         assert active.heartbeat_at is None
         assert active.claim_owner is None
+
+    def test_stale_claim_records_interrupted_run_track_outcome(self, session):
+        run = DaemonRun(started_at=datetime.now(timezone.utc), run_type="scheduled")
+        session.add(run)
+        session.flush()
+        track = _track(session, "spotify:track:orphan_outcome", "downloading", attempt_count=1)
+        track.daemon_run_id = run.id
+        track.heartbeat_at = datetime.now(timezone.utc) - timedelta(minutes=45)
+
+        @contextmanager
+        def fake_get_session():
+            yield session
+
+        with patch("src.db.get_session", fake_get_session):
+            assert reset_orphaned_downloads(
+                all_rows=False, stale_after_minutes=30,
+            ) == 1
+
+        session.expire_all()
+        refreshed = session.get(Track, track.id)
+        outcome = session.query(RunTrackOutcome).filter_by(
+            daemon_run_id=run.id, track_id=track.id,
+        ).one()
+        session.refresh(run)
+        assert refreshed.status == TrackStatus.PENDING.value
+        assert refreshed.daemon_run_id is None
+        assert outcome.outcome == "interrupted"
+        assert run.tracks_failed == 1
 
 
 class TestOrphanFileInventory:
@@ -504,7 +540,27 @@ def test_download_pipeline_records_and_completes_its_own_run(file_db, monkeypatc
     engine, factory = file_db
     orchestrator = Mock()
     orchestrator.download_pending_librespot.return_value = (1, 0)
-    orchestrator.download_pending.return_value = (2, 1)
+
+    def record_download_outcomes(db_session, *args, **kwargs):
+        run = db_session.query(DaemonRun).order_by(DaemonRun.id.desc()).first()
+        assert run is not None
+        for index, result in enumerate(("succeeded", "succeeded", "failed")):
+            track = _track(
+                db_session,
+                f"spotify:track:run-outcome-{index}",
+                TrackStatus.DOWNLOADED.value if result == "succeeded" else TrackStatus.FAILED.value,
+                0,
+            )
+            db_session.add(RunTrackOutcome(
+                daemon_run_id=run.id,
+                track_id=track.id,
+                outcome=result,
+                pipeline_outcome="success" if result == "succeeded" else "content_miss",
+                completed_at=datetime.now(timezone.utc),
+            ))
+        return (2, 1)
+
+    orchestrator.download_pending.side_effect = record_download_outcomes
     factory_mock = Mock(return_value=orchestrator)
     monkeypatch.setattr("src.ingestion.downloader.DownloadOrchestrator", factory_mock)
     monkeypatch.setattr(tasks, "reset_orphaned_downloads", Mock())
@@ -521,7 +577,7 @@ def test_download_pipeline_records_and_completes_its_own_run(file_db, monkeypatc
         stale, mine = db.query(DaemonRun).order_by(DaemonRun.id).all()
         assert "interrupted" in (stale.notes or "")
         assert mine.run_type == "scheduled" and mine.completed_at is not None
-        assert (mine.tracks_downloaded, mine.tracks_failed) == (3, 1)
+        assert (mine.tracks_downloaded, mine.tracks_failed) == (2, 1)
     factory_mock.assert_called_once_with(daemon_run_id=mine.id)
 
 

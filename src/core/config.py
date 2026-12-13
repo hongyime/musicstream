@@ -67,6 +67,7 @@ SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 SPOTIFY_TOKEN_CACHE = os.environ.get("SPOTIFY_TOKEN_CACHE", "/app/spotify_token.json")
 SPOTIFY_HTTP_TIMEOUT_SECONDS = 15
+LISTENBRAINZ_USERNAME = os.environ.get("LISTENBRAINZ_USERNAME", "").strip()
 
 # ── App ───────────────────────────────────────────────────────────────────────
 

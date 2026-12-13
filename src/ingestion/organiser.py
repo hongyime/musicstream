@@ -23,10 +23,13 @@ Rules:
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
 import shutil
+import stat
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -56,6 +59,66 @@ _ADOPT_MIN_BYTES = 100_000
 _ADOPT_DURATION_TOLERANCE_S = 5.0
 
 _NON_ALNUM_RE = re.compile(r"[^0-9a-z]+")
+_HARDLINK_UNSUPPORTED = {
+    errno.EPERM,
+    errno.EOPNOTSUPP,
+    errno.ENOTSUP,
+    errno.EXDEV,
+}
+
+
+def _copy_to_unique_path(source: str, base_path: str) -> str:
+    """Copy to an exclusively-created sibling, then remove the source."""
+    suffix = 0
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    mode = stat.S_IMODE(os.stat(source, follow_symlinks=False).st_mode)
+
+    while True:
+        destination = base_path if suffix == 0 else f"{base_path}-{suffix}"
+        try:
+            destination_fd = os.open(destination, flags, mode)
+        except FileExistsError:
+            suffix += 1
+            continue
+        break
+
+    try:
+        with open(source, "rb") as source_file, os.fdopen(destination_fd, "wb") as destination_file:
+            shutil.copyfileobj(source_file, destination_file)
+            destination_file.flush()
+            os.fsync(destination_file.fileno())
+    except OSError:
+        try:
+            os.unlink(destination)
+        except OSError as cleanup_error:
+            logger.warning(
+                "Could not remove incomplete quarantine copy %r: %s",
+                destination, cleanup_error,
+            )
+        raise
+
+    os.unlink(source)
+    return destination
+
+
+def _move_to_unique_quarantine(source: str, base_path: str) -> str:
+    """Move without replacing a destination, including on POSIX filesystems."""
+    suffix = 0
+    while True:
+        destination = base_path if suffix == 0 else f"{base_path}-{suffix}"
+        try:
+            # Creating a hard link is atomic and fails if the name is occupied.
+            os.link(source, destination, follow_symlinks=False)
+        except FileExistsError:
+            suffix += 1
+            continue
+        except OSError as exc:
+            if exc.errno in _HARDLINK_UNSUPPORTED:
+                return _copy_to_unique_path(source, base_path)
+            raise
+
+        os.unlink(source)
+        return destination
 
 
 def _norm(value: Optional[str]) -> str:
@@ -195,20 +258,19 @@ class FileOrganiser:
         # os.rename which silently overwrites — destroying the user's file.
         # Quarantine any orphan to <name>.orphan-<unix_ts> instead.
         if os.path.exists(final_path):
-            import time
-            quarantine_path = f"{final_path}.orphan-{int(time.time())}"
-            logger.warning(
-                "Orphan file at destination %r (no DB row owns it); "
-                "quarantining to %r before move",
-                final_path, quarantine_path,
-            )
+            quarantine_base = f"{final_path}.orphan-{int(time.time())}"
             try:
-                os.rename(final_path, quarantine_path)
+                quarantine_path = _move_to_unique_quarantine(final_path, quarantine_base)
             except OSError as exc:
                 raise OrganiserError(
                     f"Refusing to overwrite orphan at {final_path!r}; "
                     f"could not quarantine: {exc}"
                 ) from exc
+            logger.warning(
+                "Orphan file at destination %r (no DB row owns it); "
+                "quarantined to %r before move",
+                final_path, quarantine_path,
+            )
 
         # ── Atomic move + DB commit ────────────────────────────────────────────
         # Original code: shutil.move(); compute sha256; _update_db(); commit

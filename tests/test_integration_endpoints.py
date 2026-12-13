@@ -3,7 +3,7 @@ import os
 import subprocess
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
@@ -336,6 +336,133 @@ async def test_slow_health_probe_does_not_block_other_routes(
     finally:
         release.set()
         await blocked_request
+
+
+async def test_listenbrainz_history_api_sync_export_delete_and_auth(
+    api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import src.daemon as daemon
+    from src.db import get_session
+    from src.models import ListenHistoryEvent, ListenHistorySyncRun
+
+    unauthorized = await api_client.get("/api/musicstream/listenbrainz-history")
+    assert unauthorized.status_code == 401
+    unauthorized = await api_client.post("/api/musicstream/listenbrainz-history/sync")
+    assert unauthorized.status_code == 401
+    unauthorized = await api_client.delete("/api/musicstream/listenbrainz-history")
+    assert unauthorized.status_code == 401
+
+    scheduled: list[tuple[str, tuple[object, ...]]] = []
+
+    def fake_start(kind, func, *args, **kwargs):
+        scheduled.append((kind, args))
+        return {"job_id": "test-history-job"}
+
+    monkeypatch.setattr(daemon, "_start_background_job", fake_start)
+    monkeypatch.setattr(daemon, "_active_listen_history_runs", set())
+
+    now = datetime.now(timezone.utc)
+    with get_session() as session:
+        session.add(Track(
+            spotify_uri="spotify:track:history-isolation",
+            title="Unrelated track",
+            artist="Artist",
+        ))
+        for index in range(3):
+            session.add(ListenHistoryEvent(
+                source_event_key=f"recent-{index}",
+                listened_at=now - timedelta(days=index),
+                track_name=f"Track {index}",
+                artist_name="Artist",
+            ))
+        session.add(ListenHistoryEvent(
+            source_event_key="expired-history",
+            listened_at=now - timedelta(days=31),
+            track_name="Expired",
+            artist_name="Artist",
+        ))
+
+    started = await api_client.post(
+        "/api/musicstream/listenbrainz-history/sync",
+        headers=get_headers(),
+    )
+    assert started.status_code == 200
+    run_id = started.json()["data"]["run_id"]
+    assert started.json()["data"]["status"] == "running"
+    assert scheduled == [("listenbrainz_history", (run_id,))]
+
+    first_page = await api_client.get(
+        "/api/musicstream/listenbrainz-history?limit=2",
+        headers=get_headers(),
+    )
+    assert first_page.status_code == 200
+    page_data = first_page.json()["data"]
+    assert [item["track_name"] for item in page_data["items"]] == ["Track 0", "Track 1"]
+    assert page_data["next_cursor"]
+    assert page_data["sync"]["run_id"] == run_id
+    assert len(scheduled) == 1
+
+    monkeypatch.setattr(daemon, "_active_listen_history_runs", set())
+    resumed = await api_client.post(
+        "/api/musicstream/listenbrainz-history/sync",
+        headers=get_headers(),
+    )
+    assert resumed.json()["data"] == {"run_id": run_id, "status": "running"}
+    assert len(scheduled) == 2
+
+    second_page = await api_client.get(
+        f"/api/musicstream/listenbrainz-history?limit=2&cursor={page_data['next_cursor']}",
+        headers=get_headers(),
+    )
+    assert [item["track_name"] for item in second_page.json()["data"]["items"]] == ["Track 2"]
+
+    invalid_cursor = await api_client.get(
+        "/api/musicstream/listenbrainz-history?cursor=invalid",
+        headers=get_headers(),
+    )
+    assert invalid_cursor.status_code == 400
+    invalid_export = await api_client.get(
+        "/api/musicstream/listenbrainz-history/export?format=xml",
+        headers=get_headers(),
+    )
+    assert invalid_export.status_code == 400
+
+    json_export = await api_client.get(
+        "/api/musicstream/listenbrainz-history/export?format=json",
+        headers=get_headers(),
+    )
+    assert json_export.status_code == 200
+    assert json_export.headers["content-disposition"].endswith(
+        'filename="listenbrainz-history.json"',
+    )
+    assert len(json_export.json()) == 3
+
+    with get_session() as session:
+        session.add(ListenHistoryEvent(
+            source_event_key="formula-history",
+            listened_at=now,
+            track_name="=SUM(A1:A2)",
+            artist_name="@artist",
+        ))
+
+    csv_export = await api_client.get(
+        "/api/musicstream/listenbrainz-history/export?format=csv",
+        headers=get_headers(),
+    )
+    assert csv_export.status_code == 200
+    assert "Track 2" in csv_export.text
+    assert "'=SUM(A1:A2)" in csv_export.text
+    assert "'@artist" in csv_export.text
+
+    deleted = await api_client.delete(
+        "/api/musicstream/listenbrainz-history",
+        headers=get_headers(),
+    )
+    assert deleted.json()["data"]["deleted"] == 5
+    with get_session() as session:
+        assert session.query(ListenHistoryEvent).count() == 0
+        assert session.query(ListenHistorySyncRun).count() == 1
+        assert session.query(Track).filter_by(spotify_uri="spotify:track:history-isolation").count() == 1
 
 
 async def test_stats_counts_mixed_statuses_in_one_query(

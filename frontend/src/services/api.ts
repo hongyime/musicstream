@@ -202,6 +202,31 @@ export interface LibraryItem {
   file_path: string | null;
 }
 
+// ── §W4 T39: ListenBrainz history (explicit sync, 30-day local retention) ──
+export interface ListenHistoryItem {
+  id: number;
+  listened_at: string;
+  track_id: number | null;
+  recording_mbid: string | null;
+  track_name: string;
+  artist_name: string;
+  release_name: string | null;
+}
+
+export interface ListenHistorySyncState {
+  run_id: number;
+  status: string;
+  pages_processed: number;
+  events_imported: number;
+  last_error: string | null;
+}
+
+export interface ListenHistoryPage {
+  items: ListenHistoryItem[];
+  next_cursor: string | null;
+  sync: ListenHistorySyncState | null;
+}
+
 export const musicstreamService = {
   getStats: () =>
     fetchApi<{
@@ -256,6 +281,40 @@ export const musicstreamService = {
   cleanupOrphansDryRun: () => fetchRaw('/admin/cleanup-orphans?dry_run=true', { method: 'POST' }),
   cleanupInvalidTracksDryRun: () => fetchRaw('/admin/cleanup-invalid-tracks?dry_run=true', { method: 'POST' }),
   reconcileDiskDryRun: () => fetchApi<BackgroundJob>('/reconcile-disk?dry_run=true', { method: 'POST' }),
+
+  getListenHistory: (limit: number = 20, cursor?: string | null) =>
+    fetchApi<ListenHistoryPage>(
+      `/listenbrainz-history?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+    ),
+
+  syncListenHistory: () =>
+    fetchApi<{ run_id: number; status: string }>('/listenbrainz-history/sync', { method: 'POST' }),
+
+  deleteListenHistory: () =>
+    fetchApi<{ deleted: number }>('/listenbrainz-history', { method: 'DELETE' }),
+
+  exportListenHistory: async (format: 'json' | 'csv') => {
+    const headers = new Headers();
+    const token = getDaemonToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    const response = await fetch(`${API_BASE}/listenbrainz-history/export?format=${format}`, { headers });
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(
+        'Daemon rejected your token (HTTP ' +
+          response.status +
+          '). Re-enter it via the dashboard token prompt.',
+      );
+    }
+    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `listenbrainz-history.${format}`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  },
 
   getAuthStatus: () =>
     fetchApi<{

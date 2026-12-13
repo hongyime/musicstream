@@ -2,7 +2,7 @@
 
 ## §S Status
 
-P1 ✓ complete. P2 started. W3a (T12–T18) ✓ complete 2026-08-25 — see §W3. W3b pending.
+P1 ✓ complete. P2 started. W3a (T12–T18) ✓ complete 2026-08-25 — see §W3. W3b pending. §W4 approved 2026-12-13; T37–T41 done.
 
 ## §D Done (P1)
 
@@ -371,3 +371,126 @@ PostgreSQL, pinned-dependency, and resource-aware test design.
 | A three-hour run cap reduces work per scheduler tick | Measure real throughput during rollout; persisted statuses allow subsequent runs to continue |
 | Lease expiry can race with a slow but live provider | Bound provider operations and fence every completion/release by claim owner |
 | Auth changes can disrupt dashboard/OAuth flows | Keep `/health` and OAuth redirects public; add unauthenticated, invalid-token, and valid-token route tests before rollout |
+
+# §W4 Research-Selected Reliability & Stewardship Gaps (APPROVED — 2026-12-13)
+
+This draft specifies only gaps that remain after the research and code re-check.
+The user approved implementation on 2026-12-13 and selected ListenBrainz
+history import with 30-day retention; no playback-submission or Jellyfin
+integration is included.
+
+### §W4 Existing Coverage
+
+- T30–T36 are complete and remain the source of truth for bounded downloads,
+  fenced claims, provider/subprocess timeouts, progress watchdog recovery,
+  image/canary verification, and frontend worker limits. Do not duplicate them.
+- Monthly isolated backup restore verification already exists in
+  `src/core/tasks.py::verify_backup_restore`, is scheduled by `src/daemon.py`,
+  and is covered in `tests/test_backup_robustness.py`. Do not add a second
+  restore drill; inspect and report the latest verification result.
+- Existing ListenBrainz configuration is used for recommendation discovery.
+  History import is a separate, user-triggered, read-only feature.
+- Existing file SHA-256 and integrity checking should be reused for archive
+  reporting; do not add a second hashing implementation.
+
+### §W4.I Interfaces
+
+```text
+api: POST   /api/musicstream/listenbrainz-history/sync  → {run_id, status} ! token
+api: GET    /api/musicstream/listenbrainz-history        → {items[], next_cursor} ! token
+api: GET    /api/musicstream/listenbrainz-history/export?format=json|csv → file ! token
+api: DELETE /api/musicstream/listenbrainz-history        → {deleted} ! token
+ui: Listen history panel: explicit Sync, recent history, Export, Delete
+cli: python -m src.scripts.archive_manifest --output PATH --max-tracks N --max-seconds S
+     [--resume] [--diff PREVIOUS]
+```
+
+The history sync endpoint starts or resumes a persisted bounded job and returns
+without holding the HTTP request open for the entire import. It uses the
+configured ListenBrainz username and `GET /1/user/{user_name}/listens` for this
+bounded 30-day query, using descending `max_ts` pages, the documented maximum
+`count`, the existing rate limiter, and finite timeouts. The endpoint contract
+was checked 2026-12-13:
+https://listenbrainz.readthedocs.io/en/latest/users/api/core.html. Do not
+request the full-history export or submit listens. If a maximum-size page ends
+inside a same-second timestamp tie, the API's timestamp-only cursor cannot
+prove that every event was fetched; mark the run incomplete and preserve prior
+rows rather than silently skipping data or pruning history. Do not persist or
+log tokens.
+
+The archive command walks known `Track` rows in stable ID order, hashes files
+with the existing streaming helper, and writes versioned JSONL. Entries contain
+only a media-root-relative path, SHA-256, byte size, detected format, and
+missing/error status. A checkpoint beside the output permits bounded resume.
+Diff reports added, removed/missing, moved-same-content, and changed-content
+entries. It never writes to media files or updates database records.
+
+### §W4.V Invariants
+
+- V38: Moving an orphan into quarantine never replaces an existing destination.
+  A collision chooses another name atomically; any failed move preserves the
+  original bytes and does not report success.
+- V39: Provider attempts carry a nullable run ID, and a separate run-track
+  outcome row is unique on `(daemon_run_id, track_id)`. Each admitted track
+  resolves to exactly one `succeeded`, `failed`, or `interrupted` outcome;
+  provider attempts remain separate evidence. Unattempted tracks get no row.
+- V40: ListenBrainz history is fetched only after an authenticated, explicit
+  user sync request. Import is read-only: the application never submits
+  listens, and no background schedule runs in this version.
+- V41: Listen events have a deterministic source-event key with a database
+  uniqueness constraint. Re-importing the same event is idempotent; local
+  history rows contain only the fields needed for display, matching, and export.
+- V42: The imported history window and retention period are exactly the most
+  recent 30 days by UTC `listened_at`. Expiration is applied only after a sync
+  completes; a failed/partial sync preserves prior valid rows and resumable
+  progress. Authenticated deletion removes imported rows without changing
+  `Track` or download state.
+- V43: History sync pages with a finite per-request timeout, existing provider
+  pacing, a persisted cursor, and a bounded job lifetime/page batch. A retry
+  resumes safely and cannot duplicate rows or claim completion after an error.
+- V44: Archive content identity is the SHA-256 of exact file bytes. A moved
+  byte-identical file retains its content identity; changed, missing, or
+  unreadable files are reported without automatic repair or deletion.
+- V45: Each archive invocation is bounded by caller-supplied track and time
+  limits, reads one file at a time, and can resume from a checkpoint. The last
+  complete manifest remains intact if a run is interrupted or fails.
+- V46: Archive manifests use sorted, versioned records and relative paths only;
+  they contain no absolute host paths and require no paid API or external
+  service.
+
+### §W4.T Tasks
+
+| ID | Task | Files | Acceptance | Status |
+|---|---|---|---|---|
+| T37 | Make orphan quarantine collision-safe | `src/ingestion/organiser.py`, `tests/test_organiser.py` | Fixed-time and concurrent destination collisions preserve every source byte stream under distinct names; injected move failures leave the source intact and are surfaced. | done |
+| T38 | Link provider attempts to run/track outcomes | `src/models.py`, `src/ingestion/downloader.py`, `src/core/tasks.py`, `src/daemon.py`, `migrations/versions/`, `tests/test_downloader.py`, `tests/test_integration_endpoints.py` | Add a nullable run ID to out-of-run-compatible attempts and a unique run-track outcome table; existing job summaries count terminal outcomes. Tier-0 failure then tier-2 success yields two attempts and one success; worker loss resolves as interrupted; unattempted tracks remain absent. | done |
+| T39 | Add bounded ListenBrainz history import and protected data API | `src/models.py`, `src/discovery/listenbrainz_history.py`, `src/core/config.py`, `src/daemon.py`, `migrations/versions/`, `tests/test_listenbrainz_history.py`, `tests/test_integration_endpoints.py` | Mocked API tests cover pagination, same-second page-boundary ambiguity (incomplete, no prune), rate pacing, timeout/error resume, duplicate events, 30-day expiry only after success, explicit-sync-only behavior, token redaction, export, and delete isolation. | done |
+| T40 | Add the history panel and user controls | `frontend/src/App.tsx`, `frontend/src/services/api.ts`, `frontend/src/components/ListenHistoryPanel.tsx`, `frontend/src/__tests__/ListenHistoryPanel.test.tsx` | The panel supports explicit sync, recent rows, JSON/CSV export, and delete confirmation; loading, partial/failure, empty, and success states are tested. Existing bearer-auth and two-worker test conventions remain intact. | done |
+| T41 | Add a bounded, resumable archive manifest reporter | `src/scripts/archive_manifest.py`, `src/integrity/checker.py`, `tests/test_archive_manifest.py` | Tests prove stable sorted output, moved-file identity, changed/missing/unreadable reporting, bounded resume, and preservation of the prior complete manifest on interruption. A local pilot records elapsed time and peak resource use before full-library adoption. | done |
+
+### §W4.P Waves
+
+```text
+W4a: T37 · T38 · T39 · T41       (independent backend lanes)
+W4b: T40 after T39               (UI consumes the protected history API)
+```
+
+### §W4.A Verification
+
+| Check | How |
+|---|---|
+| Backend regressions | `pytest tests/test_organiser.py tests/test_downloader.py tests/test_listenbrainz_history.py tests/test_integration_endpoints.py tests/test_archive_manifest.py` |
+| Backend quality gates | `ruff check src tests` and `mypy src` |
+| Frontend | `npm --prefix frontend test -- --reporter=dot`, then `npm --prefix frontend run lint` and `npm --prefix frontend run build` in a separate run |
+| Database migration | Apply and reverse the new migration against the disposable test database; verify uniqueness, nullability, retention, and foreign-key behavior |
+| Manual history flow | With a mocked ListenBrainz response, explicitly sync, resume an interrupted run, export, and delete; verify there are no external writes |
+| Archive pilot | Run against a caller-selected small local library subset; record elapsed time, CPU/RAM, file errors, resume behavior, and whether the daemon remains responsive |
+
+### §W4.R Risks
+
+| Risk | Mitigation |
+|---|---|
+| Listening history is sensitive personal data | Require authenticated explicit sync; store only required fields; enforce 30-day retention; provide export/delete; never log tokens or raw payloads |
+| Backfill takes too long or service rate limits | Use bounded pages, existing pacing/timeouts, persistent cursor, clear partial status, and idempotent resume |
+| Hashing competes with active downloads or stresses storage | Single-file streaming, caller-provided track/time limits, interruptible checkpoints, and a measured pilot before full-library use |
+| Content hashes and relative paths expose library details if shared | Keep output local and user-controlled; never upload manifests automatically; exclude absolute paths and unrelated metadata |

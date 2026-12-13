@@ -28,7 +28,7 @@ from yt_dlp.networking.impersonate import ImpersonateTarget
 for _mod in ("ytmusicapi",):
     sys.modules.setdefault(_mod, MagicMock())
 
-from src.models import Base, DownloadAttempt, Track, TrackStatus  # noqa: E402
+from src.models import Base, DaemonRun, DownloadAttempt, RunTrackOutcome, Track, TrackStatus  # noqa: E402
 from src.ingestion.downloader import (  # noqa: E402
     DownloadOrchestrator,
     _DEFAULT_CONTENT_FAILURE_PASSES,
@@ -182,6 +182,43 @@ class TestRecordAttempt:
         )
         assert attempt.success is True
         assert attempt.error is None
+
+    def test_records_the_current_daemon_run(self, session):
+        run = DaemonRun(started_at=_utcnow(), run_type="scheduled")
+        session.add(run)
+        session.flush()
+        track = _make_track(session, "spotify:track:record_run")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._daemon_run_id = run.id
+
+        orch._record_attempt(session, track.id, "tier2_ytdlp_ytm", None, True)
+
+        attempt = session.query(DownloadAttempt).filter_by(track_id=track.id).one()
+        assert attempt.daemon_run_id == run.id
+
+    def test_provider_fallbacks_create_one_successful_run_track_outcome(self, session):
+        run = DaemonRun(started_at=_utcnow(), run_type="scheduled")
+        session.add(run)
+        session.flush()
+        track = _make_track(session, "spotify:track:run_outcome")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._daemon_run_id = run.id
+
+        orch._record_attempt(session, track.id, "tier0_librespot", "unavailable", False)
+        orch._record_attempt(session, track.id, "tier2_ytdlp_ytm", None, True)
+        orch._record_pipeline_pass(session, track, "success", None)
+        session.flush()
+
+        attempts = session.query(DownloadAttempt).filter_by(track_id=track.id).all()
+        provider_attempts = [attempt for attempt in attempts if attempt.method != "pipeline_pass"]
+        outcomes = session.query(RunTrackOutcome).filter_by(
+            daemon_run_id=run.id, track_id=track.id,
+        ).all()
+        assert len(provider_attempts) == 2
+        assert all(attempt.daemon_run_id == run.id for attempt in attempts)
+        assert len(outcomes) == 1
+        assert outcomes[0].outcome == "succeeded"
+        assert outcomes[0].pipeline_outcome == "success"
 
 
 # ── _resolve_method_label ─────────────────────────────────────────────────────

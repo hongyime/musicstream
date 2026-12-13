@@ -307,6 +307,54 @@ def maybe_run_full_backfill() -> int:
         logger.error("Full backfill failed (non-fatal): %s", exc, exc_info=True)
         return 0
 
+def _record_run_track_outcome(
+    session,
+    run_id: Optional[int],
+    track_id: int,
+    outcome: str,
+    pipeline_outcome: Optional[str],
+    error: Optional[str],
+) -> None:
+    if run_id is None:
+        return
+
+    from src.models import RunTrackOutcome
+
+    row = session.query(RunTrackOutcome).filter_by(
+        daemon_run_id=run_id,
+        track_id=track_id,
+    ).one_or_none()
+    if row is None:
+        row = RunTrackOutcome(
+            daemon_run_id=run_id,
+            track_id=track_id,
+        )
+        session.add(row)
+    row.outcome = outcome
+    row.pipeline_outcome = pipeline_outcome
+    row.error = error
+    row.completed_at = datetime.now(timezone.utc)
+    session.flush()
+
+
+def _refresh_run_outcome_counters(session, run_id: int) -> None:
+    from sqlalchemy import func
+    from src.models import DaemonRun, RunTrackOutcome
+
+    run = session.get(DaemonRun, run_id)
+    if run is None:
+        logger.error("Cannot refresh outcomes for missing daemon run %d", run_id)
+        return
+    counts = dict(
+        session.query(RunTrackOutcome.outcome, func.count(RunTrackOutcome.id))
+        .filter(RunTrackOutcome.daemon_run_id == run_id)
+        .group_by(RunTrackOutcome.outcome)
+        .all()
+    )
+    run.tracks_downloaded = counts.get("succeeded", 0)
+    run.tracks_failed = counts.get("failed", 0) + counts.get("interrupted", 0)
+
+
 def reset_orphaned_downloads(all_rows: bool = False, stale_after_minutes: int = 30) -> int:
     """Reset stranded status='downloading' rows back to 'pending'. (P0-1)
 
@@ -341,16 +389,28 @@ def reset_orphaned_downloads(all_rows: bool = False, stale_after_minutes: int = 
                         (Track.heartbeat_at.is_(None)) & (Track.updated_at < cutoff),
                     )
                 )
-            count = q.update(
-                {
-                    "status": TrackStatus.PENDING.value,
-                    "claimed_at": None,
-                    "heartbeat_at": None,
-                    "claim_owner": None,
-                    "daemon_run_id": None,
-                },
-                synchronize_session=False,
-            )
+            stale_tracks = q.all()
+            affected_run_ids: set[int] = set()
+            for track in stale_tracks:
+                run_id = track.daemon_run_id
+                if run_id is not None:
+                    _record_run_track_outcome(
+                        session,
+                        run_id,
+                        track.id,
+                        "interrupted",
+                        "interrupted",
+                        "download claim expired before a pipeline outcome was recorded",
+                    )
+                    affected_run_ids.add(run_id)
+                track.status = TrackStatus.PENDING.value
+                track.claimed_at = None
+                track.heartbeat_at = None
+                track.claim_owner = None
+                track.daemon_run_id = None
+            for run_id in affected_run_ids:
+                _refresh_run_outcome_counters(session, run_id)
+            count = len(stale_tracks)
             session.commit()
         if count:
             logger.info(
@@ -2084,6 +2144,7 @@ def _close_orphaned_runs(session, stale_after_seconds: int = 3600) -> int:
         for run in stale:
             run.completed_at = now
             run.notes = (run.notes + " | " if run.notes else "") + "interrupted"
+            _refresh_run_outcome_counters(session, run.id)
         if stale:
             session.flush()
             logger.info("Closed %d orphaned daemon_runs as interrupted", len(stale))
@@ -2103,8 +2164,9 @@ def _record_run_complete(run_id: Optional[int] = None, downloaded: int = 0, fail
                 run = session.query(DaemonRun).order_by(DaemonRun.started_at.desc()).first()
             if run:
                 run.completed_at = datetime.now(timezone.utc)
-                run.tracks_downloaded = downloaded
-                run.tracks_failed = failed
+                _refresh_run_outcome_counters(session, run.id)
+                downloaded = run.tracks_downloaded
+                failed = run.tracks_failed
                 run.tracks_scraped = scraped
                 run.tracks_requeued = requeued
                 if notes:

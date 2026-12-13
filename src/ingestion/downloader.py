@@ -1197,6 +1197,18 @@ class DownloadOrchestrator:
         self._record_attempt(
             session, track.id, "pipeline_pass", error=error, success=(outcome == "success"),
         )
+        run_id = getattr(self, "_daemon_run_id", None)
+        if run_id is not None:
+            from src.core.tasks import _record_run_track_outcome
+
+            _record_run_track_outcome(
+                session,
+                run_id,
+                track.id,
+                "succeeded" if outcome == "success" else "failed",
+                outcome,
+                error,
+            )
         track.last_pipeline_outcome = outcome
         track.last_pipeline_error = error
         track.last_pipeline_pass_at = completed_at
@@ -2163,6 +2175,7 @@ class DownloadOrchestrator:
         """Write a DownloadAttempt row to the download_attempts table."""
         attempt = DownloadAttempt(
             track_id=track_id,
+            daemon_run_id=getattr(self, "_daemon_run_id", None),
             attempted_at=_utcnow(),
             method=method,
             error=error,

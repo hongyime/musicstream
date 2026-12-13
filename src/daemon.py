@@ -4,6 +4,8 @@ musicstream/daemon.py — FastAPI + APScheduler Control Plane
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import logging.handlers
@@ -18,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, Depends, Header
-from fastapi.responses import JSONResponse, FileResponse, RedirectResponse
+from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from apscheduler.schedulers.background import BackgroundScheduler
 from spotipy.cache_handler import CacheFileHandler
@@ -193,6 +195,8 @@ scheduler = BackgroundScheduler(timezone=TIMEZONE)
 _start_time = time.time()
 _background_tasks: set = set()  # Strong refs to fire-and-forget tasks; asyncio only holds weakrefs and will GC unsupervised tasks mid-flight.
 _manual_jobs: dict[str, dict[str, Any]] = {}
+_listen_history_sync_lock = threading.Lock()
+_active_listen_history_runs: set[int] = set()
 _tracemalloc_dump_lock = threading.Lock()
 
 # ── Credential permission audit ───────────────────────────────────────────────
@@ -1286,6 +1290,243 @@ async def artwork_refresh(mode: str = "missing", limit: int = 10, dry_run: int =
 async def trigger_sync():
     job = _start_background_job("spotify_sync", tasks.spotify_incremental_sync)
     return ApiResponse(data={**job, "queued": True, "status_url": f"/api/musicstream/jobs/{job['job_id']}"})
+
+
+def _run_listen_history_sync(run_id: int) -> dict[str, Any]:
+    from src.discovery.listenbrainz_history import run_listenbrainz_history_sync
+
+    try:
+        return run_listenbrainz_history_sync(run_id)
+    finally:
+        with _listen_history_sync_lock:
+            _active_listen_history_runs.discard(run_id)
+
+
+@app.post(
+    "/api/musicstream/listenbrainz-history/sync",
+    dependencies=[Depends(require_auth)],
+)
+async def trigger_listenbrainz_history_sync():
+    from src.db import get_session
+    from src.discovery.listenbrainz_history import create_sync_run
+    from src.models import ListenHistorySyncRun
+
+    with _listen_history_sync_lock:
+        with get_session() as session:
+            latest = (
+                session.query(ListenHistorySyncRun)
+                .order_by(ListenHistorySyncRun.id.desc())
+                .first()
+            )
+            if (
+                latest is not None
+                and latest.status == "running"
+                and latest.id not in _active_listen_history_runs
+            ):
+                latest.status = "partial"
+                latest.last_error = "interrupted"
+            if latest is not None and latest.status == "running":
+                return ApiResponse(data={"run_id": latest.id, "status": "running"})
+
+            run = create_sync_run(session)
+            run_id = run.id
+        _active_listen_history_runs.add(run_id)
+
+    try:
+        _start_background_job(
+            "listenbrainz_history",
+            _run_listen_history_sync,
+            run_id,
+        )
+    except Exception as exc:
+        with _listen_history_sync_lock:
+            _active_listen_history_runs.discard(run_id)
+        with get_session() as session:
+            run = session.get(ListenHistorySyncRun, run_id)
+            if run is not None:
+                run.status = "failed"
+                run.last_error = "background_job_start_failed"
+        logger.exception("Could not start ListenBrainz history job")
+        raise HTTPException(status_code=500, detail="Could not start history sync") from exc
+    return ApiResponse(data={"run_id": run_id, "status": "running"})
+
+
+@app.get(
+    "/api/musicstream/listenbrainz-history",
+    dependencies=[Depends(require_auth)],
+)
+async def list_listenbrainz_history(limit: int = 100, cursor: Optional[str] = None):
+    from sqlalchemy import and_, or_
+    from src.db import get_session
+    from src.models import ListenHistoryEvent, ListenHistorySyncRun
+
+    limit = max(1, min(limit, 200))
+    cursor_filter = None
+    if cursor:
+        try:
+            timestamp_text, event_id_text = cursor.split(":", 1)
+            cursor_timestamp = datetime.fromtimestamp(int(timestamp_text), timezone.utc)
+            cursor_id = int(event_id_text)
+            if cursor_id < 1:
+                raise ValueError
+            cursor_filter = or_(
+                ListenHistoryEvent.listened_at < cursor_timestamp,
+                and_(
+                    ListenHistoryEvent.listened_at == cursor_timestamp,
+                    ListenHistoryEvent.id < cursor_id,
+                ),
+            )
+        except (ValueError, OverflowError, OSError):
+            raise HTTPException(status_code=400, detail="Invalid history cursor")
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    with get_session() as session:
+        query = session.query(ListenHistoryEvent).filter(
+            ListenHistoryEvent.listened_at >= cutoff,
+        )
+        if cursor_filter is not None:
+            query = query.filter(cursor_filter)
+        rows = (
+            query.order_by(
+                ListenHistoryEvent.listened_at.desc(),
+                ListenHistoryEvent.id.desc(),
+            )
+            .limit(limit + 1)
+            .all()
+        )
+        latest_run = (
+            session.query(ListenHistorySyncRun)
+            .order_by(ListenHistorySyncRun.id.desc())
+            .first()
+        )
+
+        has_more = len(rows) > limit
+        items = rows[:limit]
+        next_cursor = None
+        if has_more and items:
+            last = items[-1]
+            listened_at = last.listened_at
+            if listened_at.tzinfo is None:
+                listened_at = listened_at.replace(tzinfo=timezone.utc)
+            next_cursor = f"{int(listened_at.timestamp())}:{last.id}"
+        return ApiResponse(data={
+            "items": [{
+                "id": event.id,
+                "listened_at": event.listened_at.isoformat(),
+                "track_id": event.track_id,
+                "recording_mbid": event.recording_mbid,
+                "track_name": event.track_name,
+                "artist_name": event.artist_name,
+                "release_name": event.release_name,
+            } for event in items],
+            "next_cursor": next_cursor,
+            "sync": (
+                {
+                    "run_id": latest_run.id,
+                    "status": latest_run.status,
+                    "pages_processed": latest_run.pages_processed,
+                    "events_imported": latest_run.events_imported,
+                    "last_error": latest_run.last_error,
+                }
+                if latest_run is not None else None
+            ),
+        })
+
+
+@app.get(
+    "/api/musicstream/listenbrainz-history/export",
+    dependencies=[Depends(require_auth)],
+)
+async def export_listenbrainz_history(format: str = "json"):
+    from src.db import get_session
+    from src.models import ListenHistoryEvent
+
+    if format not in {"json", "csv"}:
+        raise HTTPException(status_code=400, detail="Format must be json or csv")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+
+    if format == "csv":
+        def csv_safe(value: str) -> str:
+            # Spreadsheet formula cells must not execute on open (OWASP).
+            if value.lstrip(" ")[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+                return "'" + value
+            return value
+
+        def csv_rows():
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer)
+            writer.writerow([
+                "listened_at", "track_name", "artist_name", "release_name",
+                "recording_mbid", "track_id",
+            ])
+            yield buffer.getvalue()
+            with get_session() as session:
+                events = (
+                    session.query(ListenHistoryEvent)
+                    .filter(ListenHistoryEvent.listened_at >= cutoff)
+                    .order_by(ListenHistoryEvent.listened_at.desc(), ListenHistoryEvent.id.desc())
+                    .yield_per(500)
+                )
+                for event in events:
+                    buffer.seek(0)
+                    buffer.truncate(0)
+                    writer.writerow([
+                        event.listened_at.isoformat(),
+                        csv_safe(event.track_name),
+                        csv_safe(event.artist_name),
+                        csv_safe(event.release_name or ""),
+                        csv_safe(event.recording_mbid or ""),
+                        event.track_id or "",
+                    ])
+                    yield buffer.getvalue()
+
+        return StreamingResponse(
+            csv_rows(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="listenbrainz-history.csv"'},
+        )
+
+    def json_rows():
+        yield "["
+        first = True
+        with get_session() as session:
+            events = (
+                session.query(ListenHistoryEvent)
+                .filter(ListenHistoryEvent.listened_at >= cutoff)
+                .order_by(ListenHistoryEvent.listened_at.desc(), ListenHistoryEvent.id.desc())
+                .yield_per(500)
+            )
+            for event in events:
+                row = {
+                    "listened_at": event.listened_at.isoformat(),
+                    "track_name": event.track_name,
+                    "artist_name": event.artist_name,
+                    "release_name": event.release_name,
+                    "recording_mbid": event.recording_mbid,
+                    "track_id": event.track_id,
+                }
+                yield ("" if first else ",") + json.dumps(row, ensure_ascii=False)
+                first = False
+        yield "]"
+
+    return StreamingResponse(
+        json_rows(),
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="listenbrainz-history.json"'},
+    )
+
+
+@app.delete(
+    "/api/musicstream/listenbrainz-history",
+    dependencies=[Depends(require_auth)],
+)
+async def delete_listenbrainz_history():
+    from src.db import get_session
+    from src.models import ListenHistoryEvent
+
+    with get_session() as session:
+        deleted = session.query(ListenHistoryEvent).delete(synchronize_session=False)
+    return ApiResponse(data={"deleted": deleted})
 
 
 @app.get("/api/musicstream/jobs", dependencies=[Depends(require_auth)])

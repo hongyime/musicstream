@@ -24,6 +24,7 @@ import { ArtworkCard } from './components/ArtworkCard';
 import { DeepHealthPanel } from './components/DeepHealthPanel';
 import { LibraryView } from './components/LibraryView';
 import { OperationsPanel } from './components/OperationsPanel';
+import { ListenHistoryPanel } from './components/ListenHistoryPanel';
 import { InlineConfirm, InlineToast } from './components/InlineToast';
 import { useInlineToast } from './hooks/useInlineToast';
 import { musicstreamService, type Track } from './services/api';
@@ -392,6 +393,8 @@ function App() {
               </div>
 
               <OperationsPanel />
+
+              <ListenHistoryPanel />
 
               <div className="pt-6 border-t border-border">
                 <h3 className="text-sm uppercase tracking-widest text-muted font-bold mb-4">Environment Status</h3>

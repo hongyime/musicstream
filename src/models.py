@@ -252,6 +252,7 @@ class DownloadAttempt(Base):
 
     __tablename__ = "download_attempts"
     __table_args__ = (
+        Index("idx_download_attempts_daemon_run_id", "daemon_run_id"),
         Index(
             "idx_download_attempts_success_at", "attempted_at",
             postgresql_where=text("success IS TRUE"),
@@ -261,6 +262,9 @@ class DownloadAttempt(Base):
 
     id:           Mapped[int]      = mapped_column(Integer, primary_key=True)
     track_id:     Mapped[int]      = mapped_column(Integer, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False)
+    daemon_run_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("daemon_runs.id", ondelete="SET NULL"), nullable=True,
+    )
     attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     method:  Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -319,3 +323,85 @@ class DaemonRun(Base):
             f"started_at={self.started_at!r}, downloaded={self.tracks_downloaded}, "
             f"failed={self.tracks_failed})>"
         )
+
+
+class RunTrackOutcome(Base):
+    """Final outcome of one track's pipeline pass within a daemon run."""
+
+    __tablename__ = "run_track_outcomes"
+    __table_args__ = (
+        UniqueConstraint(
+            "daemon_run_id", "track_id",
+            name="uq_run_track_outcomes_run_track",
+        ),
+        Index("idx_run_track_outcomes_track_id", "track_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    daemon_run_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("daemon_runs.id", ondelete="CASCADE"), nullable=False,
+    )
+    track_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False,
+    )
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+    pipeline_outcome: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow,
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<RunTrackOutcome(run_id={self.daemon_run_id}, track_id={self.track_id}, "
+            f"outcome={self.outcome!r})>"
+        )
+
+
+class ListenHistorySyncRun(Base):
+    """Persisted progress for an explicit ListenBrainz history import."""
+
+    __tablename__ = "listenbrainz_history_sync_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    cursor_max_ts: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cutoff_ts: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    pages_processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    events_imported: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow,
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+
+
+class ListenHistoryEvent(Base):
+    """Minimized ListenBrainz listen record retained for at most 30 days."""
+
+    __tablename__ = "listenbrainz_history_events"
+    __table_args__ = (
+        Index(
+            "idx_listenbrainz_history_listened_id",
+            "listened_at",
+            "id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source_event_key: Mapped[str] = mapped_column(String, nullable=False, unique=True)
+    listened_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+    )
+    track_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("tracks.id", ondelete="SET NULL"), nullable=True,
+    )
+    recording_mbid: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    track_name: Mapped[str] = mapped_column(String, nullable=False)
+    artist_name: Mapped[str] = mapped_column(String, nullable=False)
+    release_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)

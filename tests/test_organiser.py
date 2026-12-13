@@ -29,6 +29,7 @@ from sqlalchemy.orm import sessionmaker
 from src.models import Base, Track, TrackStatus
 from src.exceptions import OrganiserError
 from src.ingestion.organiser import FileOrganiser
+import src.ingestion.organiser as organiser_module
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -491,6 +492,95 @@ class TestOrganise:
         assert len(quarantined) == 1
         assert quarantined[0].read_bytes() == b"old unowned file"
         assert Path(destination).read_bytes() == b"new download"
+
+    def test_orphan_quarantine_collision_preserves_both_files(
+        self, session, tmp_path, monkeypatch
+    ):
+        import time
+
+        monkeypatch.setattr(time, "time", lambda: 1700000000)
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = Track(spotify_uri="spotify:track:orphan_collision", title="Collision Song",
+                      artist="Artist", album_artist="Artist", album="Album",
+                      year="2024", track_number=1, status=TrackStatus.PENDING.value,
+                      cover_art_source="none")
+        session.add(track)
+        session.flush()
+        destination = Path(org._build_path(track, ".mp3"))
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"orphan bytes")
+        occupied = Path(f"{destination}.orphan-1700000000")
+        occupied.write_bytes(b"pre-existing quarantine bytes")
+        source = tmp_path / "fresh.mp3"
+        source.write_bytes(b"new download bytes")
+
+        assert org.organise(str(source), track, session) == str(destination)
+
+        assert occupied.read_bytes() == b"pre-existing quarantine bytes"
+        quarantined = sorted(destination.parent.glob("*.orphan-*"))
+        assert len(quarantined) == 2
+        assert sorted(path.read_bytes() for path in quarantined) == [
+            b"orphan bytes", b"pre-existing quarantine bytes",
+        ]
+        assert destination.read_bytes() == b"new download bytes"
+
+    def test_orphan_quarantine_move_failure_preserves_source(
+        self, session, tmp_path, monkeypatch
+    ):
+        import errno
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = Track(spotify_uri="spotify:track:orphan_move_failure", title="Failure Song",
+                      artist="Artist", album_artist="Artist", album="Album",
+                      year="2024", track_number=1, status=TrackStatus.PENDING.value,
+                      cover_art_source="none")
+        session.add(track)
+        session.flush()
+        destination = Path(org._build_path(track, ".mp3"))
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"orphan bytes")
+        source = tmp_path / "fresh.mp3"
+        source.write_bytes(b"new download bytes")
+
+        def fail_link(*args, **kwargs):
+            raise OSError(errno.EIO, "simulated quarantine failure")
+
+        monkeypatch.setattr(organiser_module.os, "link", fail_link)
+        with pytest.raises(OrganiserError, match="could not quarantine"):
+            org.organise(str(source), track, session)
+
+        assert destination.read_bytes() == b"orphan bytes"
+        assert source.read_bytes() == b"new download bytes"
+        assert not list(destination.parent.glob("*.orphan-*"))
+
+    def test_orphan_quarantine_copies_when_hardlinks_are_unsupported(
+        self, session, tmp_path, monkeypatch
+    ):
+        import errno
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = Track(spotify_uri="spotify:track:orphan_no_hardlink", title="No Link Song",
+                      artist="Artist", album_artist="Artist", album="Album",
+                      year="2024", track_number=1, status=TrackStatus.PENDING.value,
+                      cover_art_source="none")
+        session.add(track)
+        session.flush()
+        destination = Path(org._build_path(track, ".mp3"))
+        destination.parent.mkdir(parents=True)
+        destination.write_bytes(b"orphan bytes")
+        source = tmp_path / "fresh.mp3"
+        source.write_bytes(b"new download bytes")
+
+        def unsupported_link(*args, **kwargs):
+            raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+
+        monkeypatch.setattr(organiser_module.os, "link", unsupported_link)
+        assert org.organise(str(source), track, session) == str(destination)
+
+        quarantined = list(destination.parent.glob("*.orphan-*"))
+        assert len(quarantined) == 1
+        assert quarantined[0].read_bytes() == b"orphan bytes"
+        assert destination.read_bytes() == b"new download bytes"
 
     def test_file_moved_and_db_updated(self, session):
         """P3: downloaded track has non-null file_path and file_sha256."""
