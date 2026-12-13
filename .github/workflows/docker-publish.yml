@@ -140,8 +140,12 @@ jobs:
         run: |
           ref="ghcr.io/${GITHUB_REPOSITORY,,}/daemon:sha-${GITHUB_SHA::7}"
           docker pull "$ref"
+          media_dir="$RUNNER_TEMP/musicstream-media"
+          mkdir -p "$media_dir"
+          touch "$media_dir/.musicstream-ready"
           docker run -d --name smoke \
             --network host \
+            --mount "type=bind,source=$media_dir,target=/tmp/media" \
             -e DATABASE_URL="postgresql://postgres:smoke@localhost:5432/musicstream" \
             -e POSTGRES_PASSWORD=smoke \
             -e DAEMON_API_TOKEN=smoke-token \
