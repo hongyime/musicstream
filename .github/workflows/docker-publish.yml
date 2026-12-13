@@ -181,9 +181,10 @@ jobs:
             -H "Authorization: Bearer smoke-token" \
             http://localhost:9079/api/musicstream/stats >/dev/null
           echo "Checking deep health"
-          curl -fsS http://localhost:9079/health/deep || true
+          curl -fsS -H "Authorization: Bearer smoke-token" \
+            http://localhost:9079/health/deep || true
           echo "Checking authenticated WebSocket"
-          node -e "const ws=new WebSocket('ws://localhost:9079/ws/health');ws.onopen=()=>{console.log('ws ok');ws.close();process.exit(0)};ws.onerror=()=>process.exit(1);setTimeout(()=>process.exit(1),8000)"
+          node -e "const token='bearer.'+Buffer.from('smoke-token').toString('base64url');const ws=new WebSocket('ws://localhost:9079/ws/health',['musicstream.v1',token]);ws.onopen=()=>{console.log('ws ok');ws.close();process.exit(0)};ws.onerror=()=>process.exit(1);setTimeout(()=>process.exit(1),8000)"
       - name: Stop
         if: always()
         run: docker rm -f smoke || true
