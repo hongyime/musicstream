@@ -217,6 +217,10 @@ class TestBuildMp3Opts:
         opts = self.orch._build_mp3_opts("/tmp/stem")
         assert opts["noplaylist"] is True
 
+    def test_network_socket_timeout_is_bounded(self):
+        opts = self.orch._build_mp3_opts("/tmp/stem")
+        assert opts["socket_timeout"] == 30
+
     def test_chrome_impersonation_is_enabled(self):
         opts = self.orch._build_mp3_opts("/tmp/stem")
         expected = ImpersonateTarget.from_str("chrome")
@@ -463,6 +467,34 @@ class TestSoundCloudCandidateValidation:
         ).one()
         assert pass_row.error is None
 
+    def test_replaced_claim_cannot_finalize_old_download(self, session):
+        track = _make_track(session, "spotify:track:claim_fence")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+        orch._tagger = MagicMock()
+        orch._lyrics_fetcher = MagicMock()
+        orch._organiser = MagicMock()
+
+        def replace_claim(_track):
+            track.claim_owner = "new-worker"
+            session.commit()
+            return "/tmp/late-old-worker.mp3"
+
+        orch._organiser.organise.return_value = "/tmp/late-old-worker.mp3"
+        with patch.object(orch, "_tier2_ytdlp_ytm", side_effect=replace_claim):
+            result = orch.download_track(track, session)
+
+        session.expire_all()
+        current = session.get(Track, track.id)
+        assert result is False
+        assert current.status == TrackStatus.DOWNLOADING.value
+        assert current.claim_owner == "new-worker"
+        assert not session.query(DownloadAttempt).filter_by(
+            track_id=track.id, method="pipeline_pass", success=True,
+        ).count()
+        orch._organiser.organise.assert_not_called()
+
     def test_upgrade_pass_flac_to_mp3_cutoff_removes_old_mp3_without_collision_suffix(
         self, session, tmp_path, monkeypatch,
     ):
@@ -495,7 +527,7 @@ class TestSoundCloudCandidateValidation:
             Path(cmd[-1]).write_bytes(b"fresh 320k transcode")
             return MagicMock(returncode=0, stderr=b"")
 
-        monkeypatch.setattr(transcode.subprocess, "run", _fake_ffmpeg)
+        monkeypatch.setattr(transcode, "run_with_timeout", _fake_ffmpeg)
 
         orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
         orch._rate_limiter = MagicMock()
@@ -1131,10 +1163,15 @@ class TestLibrespotTimeoutRecording:
     """A librespot per-track timeout (rate-limit symptom) must persist a
     rate_limited download_attempts row via an independent session."""
 
-    def test_record_librespot_timeout_writes_rate_limited(self, session):
+    def test_record_librespot_timeout_writes_rate_limited(self, session, monkeypatch):
         from contextlib import contextmanager
         from src.ingestion import tier_errors
+        from src.ingestion import downloader as dl
         track = _make_track(session, "spotify:track:t0_ratelimit")
+        track.status = TrackStatus.DOWNLOADING.value
+        track.claim_owner = "worker:test"
+        monkeypatch.setitem(dl._active_claim_owners, track.id, "worker:test")
+        session.flush()
         orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
 
         @contextmanager
@@ -1155,13 +1192,15 @@ class TestLibrespotTimeoutRecording:
         refreshed = session.get(Track, track.id)
         assert (refreshed.attempt_count or 0) == 1
 
-    def test_record_librespot_timeout_requeues_claimed_track(self, session):
+    def test_record_librespot_timeout_requeues_claimed_track(self, session, monkeypatch):
         from contextlib import contextmanager
+        from src.ingestion import downloader as dl
         track = _make_track(session, "spotify:track:t0_ratelimit_requeue")
         track.status = TrackStatus.DOWNLOADING.value
         track.claimed_at = datetime.now(timezone.utc)
         track.heartbeat_at = datetime.now(timezone.utc)
         track.claim_owner = "worker:test"
+        monkeypatch.setitem(dl._active_claim_owners, track.id, "worker:test")
         session.flush()
         orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
 
@@ -1469,7 +1508,9 @@ class TestPreDownloadDurationFilter:
 
 
 class TestDownloadPendingSweep:
-    def test_download_pending_uses_single_executor_and_keyset_chunks(self, monkeypatch, tmp_path):
+    def test_download_pending_obeys_deadline_and_resumes_keyset_chunks(
+        self, monkeypatch, tmp_path,
+    ):
         from contextlib import contextmanager
         from src.ingestion import downloader as dl
 
@@ -1504,26 +1545,179 @@ class TestDownloadPendingSweep:
                 super().__init__(*a, **kw)
 
         seen: list[int] = []
+        clock = {"now": 0.0}
         monkeypatch.setattr(dl, "ThreadPoolExecutor", CountingExecutor)
         monkeypatch.setattr(dl, "MAX_CONCURRENT", 2)
         monkeypatch.setattr(dl, "_PENDING_CHUNK_SIZE", 3, raising=False)
-        monkeypatch.setattr(dl.time, "sleep", lambda *_: None)
+        monkeypatch.setattr(dl.time, "monotonic", lambda: clock["now"])
+        monkeypatch.setattr(
+            dl.time, "sleep", lambda seconds: clock.update(now=clock["now"] + seconds),
+        )
         monkeypatch.setattr("src.db.get_session", fake_get_session)
 
         orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
-        orch.download_track = lambda track, sess: seen.append(track.id) or True
+        def finish_download(track, sess):
+            seen.append(track.id)
+            track.status = TrackStatus.DOWNLOADED.value
+            sess.commit()
+            return True
+
+        orch.download_track = finish_download
 
         try:
-            downloaded, failed = orch.download_pending(s)
-            assert (downloaded, failed) == (7, 0)
-            assert sorted(seen) == sorted(ids), "keyset chunks must drain every pending row"
-            assert len(created) == 1, "one ThreadPoolExecutor per sweep"
+            downloaded, failed = orch.download_pending(s, deadline=1.0, max_tracks=3)
+            assert (downloaded, failed) == (2, 0)
+            assert len(seen) == 2, "deadline must stop admission after the active batch"
+            s.expire_all()
+            assert s.query(Track).filter_by(status=TrackStatus.PENDING.value).count() == 5
+
+            resumed_downloaded, resumed_failed = orch.download_pending(s)
+            assert (resumed_downloaded, resumed_failed) == (5, 0)
+            assert sorted(seen) == sorted(ids), "the next run must continue pending rows"
+            assert len(created) == 2, "each sweep uses one executor"
         finally:
             s.close()
             eng.dispose()
 
+    def test_librespot_sweep_pages_candidates_and_respects_track_cap(
+        self, session, monkeypatch,
+    ):
+        from contextlib import contextmanager
+        from sqlalchemy import event
+        from src.ingestion import downloader as dl
+
+        tracks = [
+            _make_track(session, f"spotify:track:librespot_page_{index}")
+            for index in range(5)
+        ]
+        for index, track in enumerate(tracks):
+            track.spotify_id = f"librespot-id-{index}"
+            track.status = TrackStatus.PENDING.value
+        session.commit()
+
+        executed_sql: list[str] = []
+        engine = session.get_bind()
+
+        def capture_sql(_conn, _cursor, statement, _params, _context, _many):
+            executed_sql.append(statement.lower())
+
+        event.listen(engine, "before_cursor_execute", capture_sql)
+
+        @contextmanager
+        def fake_get_session():
+            yield session
+
+        class ImmediateFuture:
+            def __init__(self, result):
+                self._result = result
+
+            def result(self, timeout=None):
+                return self._result
+
+        class InlineExecutor:
+            def __init__(self, **_kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def submit(self, fn, *args):
+                return ImmediateFuture(fn(*args))
+
+        monkeypatch.setattr(dl, "LIBRESPOT_AVAILABLE", True)
+        monkeypatch.setattr(dl, "_PENDING_CHUNK_SIZE", 2)
+        monkeypatch.setenv("LIBRESPOT_INTER_TRACK_SLEEP", "0.5")
+        monotonic_now = [0.0]
+        sleep_calls: list[float] = []
+
+        class FakeTime:
+            def monotonic(self):
+                return monotonic_now[0]
+
+            def sleep(self, seconds):
+                sleep_calls.append(seconds)
+                monotonic_now[0] += seconds
+
+        monkeypatch.setattr(dl, "time", FakeTime())
+        monkeypatch.setattr("src.db.get_session", fake_get_session)
+        monkeypatch.setattr("concurrent.futures.ThreadPoolExecutor", InlineExecutor)
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        seen: list[int] = []
+
+        def finish_track(track, track_session, _tiers):
+            seen.append(track.id)
+            track.status = TrackStatus.DOWNLOADED.value
+            track_session.commit()
+            return True
+
+        orch.download_track = finish_track
+        try:
+            downloaded, failed = orch.download_pending_librespot(
+                session, max_seconds=60, max_tracks=3,
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_sql)
+
+        assert (downloaded, failed) == (3, 0)
+        assert seen == [track.id for track in tracks[:3]]
+        assert sleep_calls == [0.5, 0.5]
+        pending_queries = [
+            statement for statement in executed_sql
+            if "tracks.status" in statement and "tracks.spotify_id" in statement
+        ]
+        assert len(pending_queries) == 2, "three candidates must span two bounded pages"
+        assert all("limit" in statement for statement in pending_queries)
+
 
 class TestLyricsWiring:
+    def test_transcode_timeout_keeps_download_and_releases_claim(
+        self, session, tmp_path, monkeypatch,
+    ):
+        import subprocess
+        from pathlib import Path
+        from src.core import config
+        from src.services import transcode
+
+        monkeypatch.setattr(config, "QUALITY_CUTOFF", "mp3_320")
+        flac_path = tmp_path / "final.flac"
+        flac_path.write_bytes(b"lossless source")
+        track = _make_track(session, "spotify:track:transcode_timeout")
+
+        def partial_transcode(command, **kwargs):
+            Path(command[-1]).write_bytes(b"partial mp3")
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+        monkeypatch.setattr(transcode, "run_with_timeout", partial_transcode)
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+        orch._tagger = MagicMock()
+        orch._lyrics = MagicMock()
+
+        def organise(_path, trk, track_session, **_kwargs):
+            trk.file_path = str(flac_path)
+            trk.format = "flac"
+            trk.status = TrackStatus.DOWNLOADED.value
+            track_session.flush()
+            return str(flac_path)
+
+        orch._organiser = MagicMock()
+        orch._organiser.organise.side_effect = organise
+        with patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value="/tmp/source.mp3"):
+            assert orch.download_track(track, session) is True
+
+        assert track.status == TrackStatus.DOWNLOADED.value
+        assert track.file_path == str(flac_path)
+        assert track.claimed_at is None
+        assert track.heartbeat_at is None
+        assert track.claim_owner is None
+        assert not flac_path.with_suffix(".mp3").exists()
+
     def test_lyrics_run_after_quality_cutoff_on_final_path(self, session, monkeypatch):
         from src.services import transcode
 

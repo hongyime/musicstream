@@ -18,19 +18,38 @@ BACKUP_COUNT = 3
 # ── Backups ───────────────────────────────────────────────────────────────────
 
 try:
+    # This is a soft total-count target; required restore points can exceed it.
     BACKUP_KEEP_COUNT = max(1, int(os.environ.get("BACKUP_KEEP_COUNT", "2")))
 except ValueError:
     BACKUP_KEEP_COUNT = 2
 
 try:
-    BACKUP_RETENTION_DAYS = max(1, int(os.environ.get("BACKUP_RETENTION_DAYS", "2")))
+    BACKUP_RETENTION_DAYS = max(14, int(os.environ.get("BACKUP_RETENTION_DAYS", "14")))
 except ValueError:
-    BACKUP_RETENTION_DAYS = 2
+    BACKUP_RETENTION_DAYS = 14
 
 try:
     DOWNLOAD_ATTEMPT_RETENTION_DAYS = max(1, int(os.environ.get("DOWNLOAD_ATTEMPT_RETENTION_DAYS", "30")))
 except ValueError:
     DOWNLOAD_ATTEMPT_RETENTION_DAYS = 30
+
+try:
+    DOWNLOAD_PIPELINE_MAX_SECONDS = min(
+        3 * 60 * 60,
+        max(1, int(os.environ.get("DOWNLOAD_PIPELINE_MAX_SECONDS", str(3 * 60 * 60)))),
+    )
+except ValueError:
+    DOWNLOAD_PIPELINE_MAX_SECONDS = 3 * 60 * 60
+
+try:
+    DOWNLOAD_PIPELINE_MAX_TRACKS = max(
+        0, int(os.environ.get("DOWNLOAD_PIPELINE_MAX_TRACKS", "0")),
+    )
+except ValueError:
+    DOWNLOAD_PIPELINE_MAX_TRACKS = 0
+
+# Require consecutive stale observations before alerting or automatic recovery.
+DOWNLOAD_PROGRESS_STALE_CHECKS_REQUIRED = 2
 
 # ── Scheduler ─────────────────────────────────────────────────────────────────
 
@@ -47,6 +66,7 @@ except ValueError:
 SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "")
 SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 SPOTIFY_TOKEN_CACHE = os.environ.get("SPOTIFY_TOKEN_CACHE", "/app/spotify_token.json")
+SPOTIFY_HTTP_TIMEOUT_SECONDS = 15
 
 # ── App ───────────────────────────────────────────────────────────────────────
 

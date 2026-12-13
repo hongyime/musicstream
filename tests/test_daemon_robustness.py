@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timezone
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -270,3 +271,99 @@ def test_build_deep_health_payload_reports_media_and_spotify_auth_failures(
     assert payload["spotify_api_auth_failed"] is True
     assert "media-not-ready" in payload["reasons"]
     assert "spotify-api-auth-failed" in payload["reasons"]
+
+
+def test_download_progress_alerts_after_two_stale_checks(daemon_module, monkeypatch, tmp_path):
+    tasks = daemon_module.tasks
+    state_path = tmp_path / "download_progress_alert_state.json"
+    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr(
+        tasks,
+        "get_download_liveness",
+        lambda **_kwargs: {
+            "downloads_disabled": False,
+            "pending": 25,
+            "eligible_pending": 25,
+            "past_startup_grace": True,
+            "progress_fresh": False,
+            "last_success_age_seconds": 25_000,
+        },
+    )
+    notify = MagicMock(return_value=True)
+    monkeypatch.setattr("src.services.notify.notify_failure", notify)
+
+    tasks.monitor_download_progress(daemon_uptime_seconds=3600)
+    notify.assert_not_called()
+    assert json.loads(state_path.read_text())["stale_checks"] == 1
+
+    tasks.monitor_download_progress(daemon_uptime_seconds=4500)
+    notify.assert_called_once()
+    assert "25 eligible pending" in notify.call_args.kwargs["detail"]
+
+    tasks.monitor_download_progress(daemon_uptime_seconds=5400)
+    notify.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "liveness",
+    [
+        {
+            "downloads_disabled": False,
+            "pending": 0,
+            "eligible_pending": 0,
+            "past_startup_grace": True,
+            "progress_fresh": False,
+        },
+        {
+            "downloads_disabled": True,
+            "pending": 25,
+            "eligible_pending": 25,
+            "past_startup_grace": True,
+            "progress_fresh": False,
+        },
+        {
+            "downloads_disabled": False,
+            "pending": 25,
+            "eligible_pending": 25,
+            "past_startup_grace": False,
+            "progress_fresh": False,
+        },
+        {
+            "downloads_disabled": False,
+            "pending": 25,
+            "eligible_pending": 0,
+            "past_startup_grace": True,
+            "progress_fresh": False,
+        },
+    ],
+)
+def test_download_progress_monitor_ignores_ineligible_queue(
+    daemon_module, monkeypatch, tmp_path, liveness,
+):
+    tasks = daemon_module.tasks
+    state_path = tmp_path / "download_progress_alert_state.json"
+    state_path.write_text(json.dumps({"stale_checks": 1, "alerted": False}))
+    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr(tasks, "get_download_liveness", lambda **_kwargs: liveness)
+    notify = MagicMock()
+    monkeypatch.setattr("src.services.notify.notify_failure", notify)
+
+    tasks.monitor_download_progress(daemon_uptime_seconds=3600)
+
+    notify.assert_not_called()
+    assert json.loads(state_path.read_text())["stale_checks"] == 0
+
+
+def test_download_progress_monitor_is_scheduled(daemon_module, monkeypatch):
+    scheduler = MagicMock()
+    monkeypatch.setattr(daemon_module, "scheduler", scheduler)
+
+    daemon_module._register_scheduler_jobs()
+
+    call = next(
+        call for call in scheduler.add_job.call_args_list
+        if call.kwargs.get("id") == "download_progress_monitor"
+    )
+    assert call.args[0] is daemon_module._monitor_download_progress
+    assert call.args[1] == "interval"
+    assert call.kwargs["minutes"] == 15

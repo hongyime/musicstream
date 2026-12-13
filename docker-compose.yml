@@ -99,7 +99,7 @@ services:
       - ./spotify_token.json:/app/spotify_token.json
       - ./cookies.txt:/app/cookies.txt:ro
     ports:
-      - "9079:9079"
+      - "127.0.0.1:9079:9079"
     environment:
       - TZ=Asia/Singapore
       - PYTHONUNBUFFERED=1

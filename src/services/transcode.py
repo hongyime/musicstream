@@ -18,6 +18,7 @@ import subprocess
 from pathlib import Path
 
 from src.core import config
+from src.process_utils import run_with_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,7 @@ def _resolve_mp3_collision(file_path: str, track, session) -> str:
 
 def ffmpeg_available() -> bool:
     try:
-        subprocess.run(
+        run_with_timeout(
             ["ffmpeg", "-version"],
             capture_output=True,
             timeout=15,
@@ -76,13 +77,14 @@ def apply_quality_cutoff(file_path: str, track, session) -> tuple[str, str | Non
         mp3_path,
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, timeout=600)
+        proc = run_with_timeout(cmd, capture_output=True, timeout=600)
         ok = proc.returncode == 0 and os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 0
     except (OSError, subprocess.SubprocessError) as exc:
         logger.warning(
             "[TRANSCODE] ffmpeg failed for track %d (%r): %s — keeping FLAC",
             getattr(track, "id", -1), file_path, exc,
         )
+        _remove_partial_output(mp3_path)
         return file_path, None
 
     if not ok:
@@ -91,6 +93,7 @@ def apply_quality_cutoff(file_path: str, track, session) -> tuple[str, str | Non
             getattr(proc, "returncode", -1), getattr(track, "id", -1),
             (proc.stderr or b"")[-200:],
         )
+        _remove_partial_output(mp3_path)
         return file_path, None
 
     # ── Success: repoint the track at the MP3 ────────────────────────────────
@@ -116,3 +119,10 @@ def apply_quality_cutoff(file_path: str, track, session) -> tuple[str, str | Non
         getattr(track, "id", -1), mp3_path,
     )
     return mp3_path, "mp3"
+
+
+def _remove_partial_output(file_path: str) -> None:
+    try:
+        Path(file_path).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("[TRANSCODE] could not remove partial output %r: %s", file_path, exc)

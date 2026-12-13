@@ -12,8 +12,8 @@
 //    no playlists from third parties, no rich text).  XSS surface is
 //    effectively the operator's own browser extensions.
 //  - The token only authorises the SAME operator's daemon, accessible
-//    only over loopback / Tailscale.  Even a leaked token from this
-//    origin can't be used from the public internet.
+//    only over loopback or a trusted authenticated tunnel/proxy. Even a
+//    leaked token from this origin can't be used from the public internet.
 //  - The token rotates the moment the operator regenerates DAEMON_API_TOKEN
 //    in .env and recreates the daemon container; the stale localStorage
 //    value silently 401s and the TokenPrompt re-appears.
@@ -63,6 +63,9 @@ export function setDaemonToken(token: string | null): void {
     // localStorage can throw in private-browsing modes or when the
     // origin's storage quota is exhausted; degrade gracefully.
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('musicstream:token-changed'));
+  }
 }
 
 export async function fetchApi<T>(
@@ -70,10 +73,7 @@ export async function fetchApi<T>(
   options?: RequestInit,
 ): Promise<T> {
   const headers = new Headers(options?.headers || {});
-  // Attach auth header on every call. The daemon ignores it on read-only
-  // GETs but requires it on POSTs; sending it on both keeps the client
-  // simple and lets a future read-only ACL refactor work without a UI
-  // change.
+  // Every operational API route requires the operator bearer token.
   const token = getDaemonToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
@@ -148,7 +148,10 @@ export interface DeepHealth {
 /** /health/deep answers 200 when healthy and 503 with the same body when
  *  degraded; both are a valid reading, so only other statuses are errors. */
 export async function getDeepHealth(): Promise<DeepHealth> {
-  const response = await fetch('/health/deep');
+  const headers = new Headers();
+  const token = getDaemonToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch('/health/deep', { headers });
   if (response.status !== 200 && response.status !== 503) {
     throw new Error(`HTTP error! status: ${response.status}`);
   }

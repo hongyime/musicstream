@@ -70,6 +70,31 @@ jobs:
           ref="$IMAGE:sha-${GITHUB_SHA::7}"
           docker pull "$ref"
           docker run --rm --entrypoint python "$ref" -c 'import importlib.metadata as m; names={d.metadata.get("Name", "").lower().replace("_", "-") for d in m.distributions()}; banned={"pytest", "pytest-cov", "pytest-asyncio", "hypothesis", "mypy", "ruff", "ast-serialize"}; found=sorted(names & banned); assert not found, found; print("Production development-tool exclusion passed")'
+      - name: Verify pinned yt-dlp version in production image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          ref="$IMAGE:sha-${GITHUB_SHA::7}"
+          expected="$(python - <<'PY'
+          import re
+          from pathlib import Path
+
+          versions = [
+              match.group(1)
+              for line in Path("requirements.txt").read_text().splitlines()
+              if (match := re.match(r"^yt-dlp(?:\[[^]]+\])?==([^;\s#]+)", line))
+          ]
+          if len(versions) != 1:
+              raise SystemExit(f"expected exactly one yt-dlp pin, found {versions}")
+          print(versions[0])
+          PY
+          )"
+          actual="$(docker run --rm --entrypoint python "$ref" -c 'import importlib.metadata; print(importlib.metadata.version("yt-dlp"))')"
+          if [ "$actual" != "$expected" ]; then
+            echo "Production image has yt-dlp $actual; requirements.txt pins $expected."
+            exit 1
+          fi
+          echo "Production image yt-dlp version matches requirements.txt: $actual"
       - name: Trivy vulnerability scan
         uses: aquasecurity/trivy-action@0.35.0
         with:

@@ -6,15 +6,18 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from typing import Optional, Callable, Any
 
 from src.core.config import (
     LOG_DIR, BACKUP_DIR, BACKUP_RETENTION_DAYS, BACKUP_KEEP_COUNT, DISABLE_DOWNLOADS,
-    MEDIA_DIR, SPOTIFY_CLIENT_ID,
+    DOWNLOAD_PIPELINE_MAX_SECONDS, DOWNLOAD_PIPELINE_MAX_TRACKS, MEDIA_DIR,
+    DOWNLOAD_PROGRESS_STALE_CHECKS_REQUIRED, SPOTIFY_CLIENT_ID,
+    SPOTIFY_HTTP_TIMEOUT_SECONDS,
 )
+from src.process_utils import run_with_timeout, terminate_process_tree
 
 logger = logging.getLogger("musicstream.daemon")
 
@@ -463,6 +466,11 @@ def get_download_liveness(
         pending = session.query(func.count()).select_from(Track).filter(
             Track.status == TrackStatus.PENDING.value
         ).scalar() or 0
+        eligible_pending = session.query(func.count()).select_from(Track).filter(
+            Track.status == TrackStatus.PENDING.value,
+            Track.blocked.is_(False),
+            or_(Track.next_retry_at.is_(None), Track.next_retry_at <= now),
+        ).scalar() or 0
         downloading = session.query(func.count()).select_from(Track).filter(
             Track.status == TrackStatus.DOWNLOADING.value
         ).scalar() or 0
@@ -495,12 +503,13 @@ def get_download_liveness(
 
     past_startup_grace = uptime >= grace
     progress_fresh = True
-    if not DISABLE_DOWNLOADS and pending > 0 and past_startup_grace:
+    if not DISABLE_DOWNLOADS and eligible_pending > 0 and past_startup_grace:
         progress_fresh = last_success_at is not None and last_success_at >= success_cutoff
 
     return {
         "downloads_disabled": bool(DISABLE_DOWNLOADS),
         "pending": int(pending),
+        "eligible_pending": int(eligible_pending),
         "downloading": int(downloading),
         "stale_downloading": int(stale_downloading),
         "stale_download_minutes": int(minutes),
@@ -513,6 +522,99 @@ def get_download_liveness(
         "startup_grace_seconds": int(grace),
         "past_startup_grace": bool(past_startup_grace),
     }
+
+
+def _download_progress_alert_state_path() -> Path:
+    return Path(os.environ.get(
+        "DOWNLOAD_PROGRESS_ALERT_STATE_PATH",
+        str(LOG_DIR / "download_progress_alert_state.json"),
+    ))
+
+
+def _read_download_progress_alert_state() -> dict:
+    import json
+
+    path = _download_progress_alert_state_path()
+    try:
+        with path.open(encoding="utf-8") as state_file:
+            state = json.load(state_file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not read download progress alert state %s: %s", path, exc)
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _write_download_progress_alert_state(state: dict) -> None:
+    import json
+    import tempfile
+
+    path = _download_progress_alert_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as state_file:
+            json.dump(state, state_file, sort_keys=True)
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def monitor_download_progress(*, daemon_uptime_seconds: float) -> None:
+    """Alert once per sustained no-progress episode with eligible queued work."""
+    try:
+        liveness = get_download_liveness(daemon_uptime_seconds=daemon_uptime_seconds)
+    except Exception as exc:
+        logger.warning("Download progress monitor could not read liveness: %s", exc)
+        return
+
+    state = _read_download_progress_alert_state()
+    eligible = (
+        not liveness.get("downloads_disabled", True)
+        and int(liveness.get("eligible_pending", 0)) > 0
+        and liveness.get("past_startup_grace", False)
+    )
+    stale = eligible and not liveness.get("progress_fresh", True)
+    if not stale:
+        if state.get("stale_checks") or state.get("alerted"):
+            state.update({
+                "stale_checks": 0,
+                "alerted": False,
+                "resolved_at": datetime.now(timezone.utc).isoformat(),
+            })
+            try:
+                _write_download_progress_alert_state(state)
+            except OSError as exc:
+                logger.warning("Could not reset download progress alert state: %s", exc)
+        return
+
+    try:
+        stale_checks = max(0, int(state.get("stale_checks", 0))) + 1
+    except (TypeError, ValueError):
+        stale_checks = 1
+    state["stale_checks"] = stale_checks
+    if stale_checks >= DOWNLOAD_PROGRESS_STALE_CHECKS_REQUIRED and not state.get("alerted"):
+        detail = (
+            f"{liveness.get('eligible_pending')} eligible pending "
+            f"({liveness.get('pending')} total pending); "
+            f"last successful download age={liveness.get('last_success_age_seconds')}s; "
+            f"stale checks={stale_checks}"
+        )
+        try:
+            from src.services.notify import notify_failure
+            notify_failure("Download progress stalled", detail=detail)
+        except Exception as exc:
+            logger.warning("Download progress webhook skipped: %s", exc)
+        logger.warning("[DOWNLOAD_PROGRESS_STALE] %s", detail)
+        state["alerted"] = True
+    try:
+        _write_download_progress_alert_state(state)
+    except OSError as exc:
+        logger.warning("Could not persist download progress alert state: %s", exc)
 
 
 def reset_failed_tracks(session) -> int:
@@ -662,7 +764,7 @@ def _log_burn_rate() -> None:
 def download_pipeline(
     run_id: Optional[int] = None, *, run_type: Optional[str] = None,
 ) -> tuple[int, int]:
-    """Run the download pipeline for all pending tracks. Returns (downloaded, failed).
+    """Run one bounded download pass. Returns (downloaded, failed).
 
     With ``run_type`` (and no ``run_id``) the pipeline records its own
     DaemonRun — but only AFTER winning the lock, so an overlapping trigger
@@ -672,13 +774,17 @@ def download_pipeline(
     if not _DOWNLOAD_PIPELINE_LOCK.acquire(blocking=False):
         logger.info("Download pipeline skipped: another pipeline is already running.")
         return 0, 0
+    deadline = time.monotonic() + DOWNLOAD_PIPELINE_MAX_SECONDS
+    max_tracks = DOWNLOAD_PIPELINE_MAX_TRACKS
     owns_run = run_id is None and run_type is not None
     try:
         if owns_run and run_type is not None:
             run_id = _record_run_start(run_type)
         if run_id is not None:
             _ACTIVE_RUN_IDS.add(run_id)
-        downloaded, failed = _run_download_pipeline(run_id)
+        downloaded, failed = _run_download_pipeline(
+            run_id, deadline=deadline, max_tracks=max_tracks,
+        )
         if owns_run:
             _record_run_complete(run_id=run_id, downloaded=downloaded, failed=failed)
         return downloaded, failed
@@ -688,7 +794,12 @@ def download_pipeline(
         _DOWNLOAD_PIPELINE_LOCK.release()
 
 
-def _run_download_pipeline(run_id: Optional[int]) -> tuple[int, int]:
+def _run_download_pipeline(
+    run_id: Optional[int],
+    *,
+    deadline: float | None = None,
+    max_tracks: int = 0,
+) -> tuple[int, int]:
     """Pipeline body; caller holds _DOWNLOAD_PIPELINE_LOCK."""
     try:
         logger.info("Running download pipeline…")
@@ -702,38 +813,87 @@ def _run_download_pipeline(run_id: Optional[int]) -> tuple[int, int]:
         from src.ingestion.downloader import DownloadOrchestrator
         orchestrator = DownloadOrchestrator(daemon_run_id=run_id)
 
-        def _librespot_phase() -> tuple[int, int]:
+        def _remaining_seconds() -> float:
+            if deadline is None:
+                return float("inf")
+            return max(0.0, deadline - time.monotonic())
+
+        def _librespot_phase(
+            max_seconds: float, phase_max_tracks: int,
+        ) -> tuple[int, int]:
             try:
                 with get_session() as session:
-                    return orchestrator.download_pending_librespot(session)
+                    return orchestrator.download_pending_librespot(
+                        session,
+                        max_seconds=max_seconds,
+                        deadline=deadline,
+                        max_tracks=phase_max_tracks,
+                    )
             except Exception as exc:  # noqa: BLE001 — non-fatal; batch continues
                 logger.error("librespot sweep failed (non-fatal): %s", exc, exc_info=True)
                 return 0, 0
 
+        try:
+            librespot_max_seconds = float(
+                os.environ.get("LIBRESPOT_SWEEP_MAX_SECONDS", "7200"),
+            )
+        except ValueError:
+            librespot_max_seconds = 7200.0
+        if librespot_max_seconds <= 0:
+            librespot_max_seconds = 7200.0
+
+        def _librespot_budget() -> float:
+            return min(librespot_max_seconds, _remaining_seconds())
+
         lib_dl = 0
         lib_fail = 0
-        if os.environ.get("LIBRESPOT_SWEEP_CONCURRENT", "false").lower() in ("1", "true", "yes", "on"):
+        concurrent_sweep = os.environ.get(
+            "LIBRESPOT_SWEEP_CONCURRENT", "false",
+        ).lower() in ("1", "true", "yes", "on")
+        if concurrent_sweep and not max_tracks:
             # Escape hatch for controlled experiments. Default stays serial so
             # streaming workers never overlap with the pooled downloader.
             import concurrent.futures as _cf
 
+            budget = _librespot_budget()
             with _cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="librespot-sweep") as _lib_ex:
-                _lib_future = _lib_ex.submit(_librespot_phase)
+                _lib_future = _lib_ex.submit(_librespot_phase, budget, 0)
                 try:
                     with get_session() as session:
-                        downloaded, failed = orchestrator.download_pending(session)
+                        downloaded, failed = orchestrator.download_pending(
+                            session, deadline=deadline,
+                        )
                 except Exception as exc:  # noqa: BLE001 — non-fatal; one bad batch != dead cycle
                     logger.error("batch sweep failed (non-fatal): %s", exc, exc_info=True)
                     downloaded, failed = 0, 0
                 lib_dl, lib_fail = _lib_future.result()
         else:
-            lib_dl, lib_fail = _librespot_phase()
-            try:
-                with get_session() as session:
-                    downloaded, failed = orchestrator.download_pending(session)
-            except Exception as exc:  # noqa: BLE001 — non-fatal; one bad batch != dead cycle
-                logger.error("batch sweep failed (non-fatal): %s", exc, exc_info=True)
+            remaining_tracks = (
+                max(0, max_tracks) if max_tracks else 0
+            )
+            budget = _librespot_budget()
+            if budget > 0 and (not max_tracks or remaining_tracks > 0):
+                lib_dl, lib_fail = _librespot_phase(budget, remaining_tracks)
+            else:
+                logger.info("Skipping librespot phase: pipeline budget is exhausted.")
+
+            remaining_tracks = (
+                max(0, max_tracks - lib_dl - lib_fail) if max_tracks else 0
+            )
+            if _remaining_seconds() > 0 and (not max_tracks or remaining_tracks > 0):
+                try:
+                    with get_session() as session:
+                        downloaded, failed = orchestrator.download_pending(
+                            session,
+                            deadline=deadline,
+                            max_tracks=remaining_tracks,
+                        )
+                except Exception as exc:  # noqa: BLE001 — non-fatal; one bad batch != dead cycle
+                    logger.error("batch sweep failed (non-fatal): %s", exc, exc_info=True)
+                    downloaded, failed = 0, 0
+            else:
                 downloaded, failed = 0, 0
+                logger.info("Skipping pooled phase: pipeline budget is exhausted.")
         logger.info(
             "Download pipeline phase complete: batch=%d librespot=%d failed=%d",
             downloaded, lib_dl, failed + lib_fail,
@@ -909,7 +1069,9 @@ def _spotify_metadata_client():
         auth_manager=SpotifyClientCredentials(
             client_id=client_id,
             client_secret=client_secret,
-        )
+            requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
+        ),
+        requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
     )
 
 
@@ -1213,7 +1375,9 @@ def _db_backup_locked() -> Optional[str]:
 
     logger.info("Running pg_dump → %s", backup_path)
     try:
-        result = subprocess.run(_pg_cmd, env=_pg_env, capture_output=True, text=True, timeout=300)
+        result = run_with_timeout(
+            _pg_cmd, env=_pg_env, capture_output=True, text=True, timeout=300,
+        )
         if result.returncode != 0:
             logger.error("pg_dump failed (exit %d): %s", result.returncode, result.stderr[:500])
             return None
@@ -1263,22 +1427,46 @@ def _backup_files() -> list[Path]:
 
 
 def _prune_backups() -> None:
-    cutoff = time.time() - BACKUP_RETENTION_DAYS * 24 * 60 * 60
     keep_limit = max(1, int(globals().get("BACKUP_KEEP_COUNT", BACKUP_KEEP_COUNT)))
     try:
         backups = _backup_files()
+        retention_days = max(
+            1, int(globals().get("BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)),
+        )
+        today = datetime.now(timezone.utc).date()
+        first_retained_day = today - timedelta(days=retention_days - 1)
+        daily_backups: dict[date, Path] = {}
+        for backup in backups:
+            backup_day = datetime.fromtimestamp(
+                backup.stat().st_mtime, timezone.utc,
+            ).date()
+            if first_retained_day <= backup_day <= today:
+                daily_backups.setdefault(backup_day, backup)
+
         verified = sorted(
             (p for p in BACKUP_DIR.glob("musicstream_*.verified") if p.is_file()),
             key=lambda p: p.stat().st_mtime, reverse=True,
         )
-        protected = {backups[0]} if backups else set()
+        protected = set(daily_backups.values())
+        if backups:
+            protected.add(backups[0])
         if verified:
-            protected.add(BACKUP_DIR / verified[0].name.removesuffix(".verified"))
+            verified_backup = BACKUP_DIR / verified[0].name.removesuffix(".verified")
+            if verified_backup in backups:
+                protected.add(verified_backup)
         keep = set(protected)
-        keep.update(path for path in backups if len(keep) < min(2, keep_limit))
+        for backup in backups:
+            backup_day = datetime.fromtimestamp(
+                backup.stat().st_mtime, timezone.utc,
+            ).date()
+            if not first_retained_day <= backup_day <= today:
+                continue
+            if len(keep) >= keep_limit:
+                break
+            keep.add(backup)
         for backup_file in backups:
             try:
-                if backup_file not in keep or (backup_file.stat().st_mtime < cutoff and backup_file not in protected):
+                if backup_file not in keep:
                     backup_file.unlink()
                     backup_file.with_name(backup_file.name + ".verified").unlink(missing_ok=True)
                     logger.info("Pruned expired backup: %s", backup_file)
@@ -1374,8 +1562,15 @@ def _stream_sql_into_psql(
         proc = subprocess.Popen(
             command, env=env, stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=err,
+            start_new_session=os.name == "posix",
         )
-        watchdog = threading.Timer(timeout, proc.kill)
+        timed_out = threading.Event()
+
+        def terminate() -> None:
+            timed_out.set()
+            terminate_process_tree(proc)
+
+        watchdog = threading.Timer(timeout, terminate)
         watchdog.start()
         try:
             assert proc.stdin is not None
@@ -1391,6 +1586,9 @@ def _stream_sql_into_psql(
             returncode = proc.wait()
         finally:
             watchdog.cancel()
+            watchdog.join()
+        if timed_out.is_set():
+            raise subprocess.TimeoutExpired(command, timeout)
         err.seek(0)
         return returncode, err.read().decode("utf-8", "replace")
 
@@ -1424,7 +1622,7 @@ def verify_backup_restore() -> bool:
         ]
 
         def run_psql(args: list[str], *, stdin=None) -> subprocess.CompletedProcess:
-            return subprocess.run(
+            return run_with_timeout(
                 [*common, *args], env=pg_env, stdin=stdin,
                 capture_output=True, text=True, timeout=600,
             )
@@ -1486,7 +1684,7 @@ def verify_backup_restore() -> bool:
                 import urllib.parse as _urlparse
                 parsed = _urlparse.urlparse(os.environ["DATABASE_URL"])
                 pg_env = {**os.environ, "PGPASSWORD": parsed.password or ""}
-                cleanup = subprocess.run(
+                cleanup = run_with_timeout(
                     [
                         "psql", "-h", parsed.hostname or "localhost", "-p", str(parsed.port or 5432),
                         "-U", parsed.username or "musicstream", "-d", "postgres", "--no-password",

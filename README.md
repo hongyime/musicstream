@@ -13,7 +13,7 @@ New tracks added to Spotify are downloaded and organized on disk within ~15 minu
 - **File integrity checker**: SHA-256 hash verification; missing/corrupt files auto-requeued
 - **Music discovery**: ListenBrainz CF recommendations ingested daily into your library
 - **HTTP control plane**: `/sync`, `/integrity`, `/discover`, `/health`, `/metrics` on port 9079
-- **Automated backups**: `pg_dump` fires in parallel on every daemon startup (non-blocking) plus a daily 5am cron backstop, with 14-day retention
+- **Automated backups**: `pg_dump` fires in parallel on every daemon startup (non-blocking) plus a daily 5am cron backstop; retention keeps one backup per UTC day for at least 14 days and the latest restore-verified backup
 
 ## Tech Stack
 | Layer | Technology |
@@ -281,6 +281,12 @@ with real SMB edits: backend and frontend responses changed while container IDs,
 image IDs and start times stayed unchanged; the test restored the source files.
 
 The API is at http://localhost:9079 and the Vite UI at http://localhost:5173. Background acquisition is disabled with SKIP_BACKGROUND_STARTUP; the development API uses DAEMON_DEV_NOAUTH only on a loopback host port. Dev PostgreSQL, media, and working data use separate named volumes. Source mounts cover src and frontend; no production media/session mounts are inherited.
+
+The production Compose stack binds daemon port 9079 to `127.0.0.1` by default.
+All operational data routes require `DAEMON_API_TOKEN`; only `/health` and
+Spotify OAuth redirects/callbacks remain public. For remote dashboard access,
+use a trusted tunnel or authenticated proxy and keep bearer authentication
+enabled—do not publish the daemon port directly to the network.
 
 Reload restarts application processes without rebuilding images or recreating
 containers. Polling is enabled for SMB/Windows mounts. Python dependencies stay

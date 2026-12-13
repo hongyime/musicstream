@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 import requests
 from sqlalchemy.orm import Session
 
+from src.core.config import SPOTIFY_HTTP_TIMEOUT_SECONDS
 from src.exceptions import MusicBrainzError, TaggingError
 from src.models import Track
 from src.rate_limiter import (
@@ -83,6 +84,7 @@ MB_USER_AGENT = "musicstream/3.0.0 ( github.com/hongyime/musicstream )"
 MB_WS2_BASE   = "https://musicbrainz.org/ws/2"
 CAA_BASE      = "https://coverartarchive.org"
 ACOUSTID_BASE = "https://api.acoustid.org/v2"
+ACOUSTID_HTTP_TIMEOUT_SECONDS = 15
 
 
 # ── Data containers ───────────────────────────────────────────────────────────
@@ -371,6 +373,7 @@ class MetadataTagger:
                     scope="user-library-read",
                     open_browser=False,
                     cache_handler=cache_handler,
+                    requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
                 )
             else:
                 auth_manager = SpotifyPKCE(
@@ -379,11 +382,15 @@ class MetadataTagger:
                     scope="user-library-read",
                     open_browser=False,
                     cache_handler=cache_handler,
+                    requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
                 )
             if auth_manager.validate_token(auth_manager.get_cached_token()) is None:
                 logger.warning("Spotify backfill disabled: no valid token at %s", cache_path)
                 return None
-            self._sp = spotipy.Spotify(auth_manager=auth_manager)
+            self._sp = spotipy.Spotify(
+                auth_manager=auth_manager,
+                requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
+            )
             logger.info("Spotify backfill client initialised for tagger")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not init Spotify backfill client: %s", exc)
@@ -884,7 +891,8 @@ class MetadataTagger:
         try:
             results = self._provider_limiter.observe_call(
                 "acoustid", acoustid.lookup,
-                self._acoustid_key, fp_data, duration, meta="recordings", enforce=True,
+                self._acoustid_key, fp_data, duration, meta="recordings",
+                timeout=ACOUSTID_HTTP_TIMEOUT_SECONDS, enforce=True,
             )
         except ProviderThrottleError:
             logger.info("AcoustID throttled; skipping fingerprint lookup this pass")

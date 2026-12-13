@@ -780,6 +780,19 @@ class TestAlbumReleaseCache:
 
 
 class TestAcoustIdGate:
+    def test_acoustid_lookup_has_finite_timeout(self, monkeypatch):
+        import src.ingestion.tagger as tagger_module
+
+        tagger = _make_tagger()
+        tagger._provider_limiter = _passthrough_limiter()
+        monkeypatch.setattr(tagger_module.acoustid, "fingerprint_file", lambda _path: (1, "fp"))
+        lookup = MagicMock(return_value={"status": "ok", "results": []})
+        monkeypatch.setattr(tagger_module.acoustid, "lookup", lookup)
+
+        tagger._fingerprint("unused.mp3")
+
+        assert lookup.call_args.kwargs["timeout"] == tagger_module.ACOUSTID_HTTP_TIMEOUT_SECONDS
+
     def test_acoustid_skipped_when_isrc_and_artwork_present(self, tmp_path):
         tagger = _make_tagger()
         fp = MagicMock(return_value=None)

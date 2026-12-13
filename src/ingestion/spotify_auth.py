@@ -22,6 +22,7 @@ try:
     load_dotenv(Path(__file__).parent.parent.parent / ".env")
 except ImportError:
     pass
+from src.core.config import SPOTIFY_HTTP_TIMEOUT_SECONDS
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyPKCE
 
@@ -58,6 +59,7 @@ def main() -> None:
         scope=_SCOPES,
         open_browser=True,
         cache_handler=cache_handler,
+        requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
     )
 
     # Trigger the OAuth flow -- opens browser, waits for redirect
@@ -70,7 +72,10 @@ def main() -> None:
 
     # Verify it works
     import spotipy
-    sp = spotipy.Spotify(auth_manager=auth_manager)
+    sp = spotipy.Spotify(
+        auth_manager=auth_manager,
+        requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
+    )
     user = sp.current_user()
     display_name = user.get("display_name") or user.get("id", "unknown")
 

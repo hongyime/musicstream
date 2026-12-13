@@ -245,3 +245,129 @@ Diagnostic JSONL contract: `ts` and `rss_mib` describe the sample before snapsho
 | B6 | Dashboard reads freeze health requests | Ten synchronous-I/O handlers were declared async, and statistics executed five separate counts. | V19/V20; held-DB route cases and mixed/empty statistics tests |
 | B7 | Scheduled passes multiply download workers | APScheduler's per-job limit did not cover the independently launched startup pipeline. | V21; serial/concurrent overlap and failure-release tests |
 | B8 | Deep health scans historical attempts on every probe | Successful-attempt timestamps lacked an index for range counts and latest-success lookup. | V22; query-plan tests and migration 0007 |
+| B9 | OpenAPI snapshot omits auth metadata for a protected operation | `/api/artwork-report` gained its bearer dependency without regenerating the schema snapshot. | V33; `tests/test_openapi_snapshot.py` |
+| B10 | WebSocket auth test fails under full-suite collection order | The test set an environment variable after `src.core.config` had captured its import-time token. | V34; `tests/test_websocket_smoke.py` patches the daemon token per test |
+| B11 | Tier 0 attempts bypass intended inter-track rate pacing | The delay was after the pagination loop rather than between attempts. | V35; bounded-page sweep test asserts delay between attempts |
+| B12 | Watchdog treats blocked/future-retry rows as runnable | Liveness used total pending status without applying downloader eligibility filters. | V36; liveness/alert/self-heal tests cover blocked and not-yet-due rows |
+| B13 | Stale worker can commit organization metadata after claim loss | `preserve_claim` retained claim fields but organizer writes were not fenced by the expected owner. | V37; organizer stale-owner tests |
+
+## §RH Resilience, Access & Release Hardening (APPROVED — 2026-12-12)
+
+### Goal
+
+Prevent a large or stalled download queue from holding the pipeline indefinitely,
+protect library data on network-accessible deployments, and provide the
+documented 14-day backup recovery window. Keep the existing single-daemon,
+PostgreSQL, pinned-dependency, and resource-aware test design.
+
+### Scope mapping
+
+| Item | Source | Task |
+|---|---|---|
+| Bound each download run and resume from persisted queue state | Resilience recommendation 1 | T30 |
+| Renew and safely reclaim worker leases | Resilience recommendation 2 | T31 |
+| Bound provider HTTP calls | Resilience recommendation 3 | T32 |
+| Bound subprocesses and clean up timed-out processes | Resilience recommendation 3 | T33 |
+| Alert on stalled progress and restart only the daemon with a cooldown | Resilience recommendation 4 | T34 |
+| Verify pinned image dependencies and run a small release canary | Resilience recommendation 5 | T35 |
+| Keep frontend tests resource-aware | Resilience recommendation 6 | T36 |
+| Restrict unauthenticated library/API access | Audit finding 1 | T28 |
+| Keep a 14-day backup window | Audit finding 2 | T29 |
+| Page the Tier 0 queue instead of loading it all at once | Audit finding 3 | T30 |
+
+### Decisions for this draft
+
+- Bind the published API to loopback by default. Remote use is supported through
+  a trusted tunnel or proxy, with bearer authentication on application data
+  routes. `/health` remains public for Docker; OAuth navigation/callback routes
+  remain usable without an Authorization header.
+- A successful daily backup set must retain at least one usable restore point
+  for each of the most recent 14 UTC calendar days. Extra startup backups must
+  not evict those daily points; failed or incomplete backups must not trigger
+  pruning of the last known-good set.
+- Cap one download-pipeline run at three hours, below its four-hour schedule.
+  Stop at a batch boundary, leave untouched tracks pending, and let the next run
+  resume from database state. Page the Tier 0 candidate query in bounded chunks.
+- Use `DOWNLOAD_PIPELINE_MAX_TRACKS=5` for the release canary; remove that
+  temporary cap only after the canary is reviewed and explicitly passes.
+- Use the existing claim/heartbeat columns where possible. An active worker
+  renews its lease at least every five minutes; a worker that lost ownership may
+  not finalize or clear another worker's claim.
+- Keep the existing two-worker Vitest limit and run the frontend suite apart
+  from resource-heavy backend tests/builds on the self-hosted machine.
+- Never upgrade yt-dlp inside a running container. The image must match the
+  requirements pin, and a release uses a five-track canary before normal queue
+  processing is enabled.
+
+### Invariants
+
+- V24: Host port 9079 binds to loopback by default. All library and operational
+  data routes require a valid bearer token; `/health` and Spotify OAuth
+  redirects/callbacks remain reachable without one.
+- V25: When daily backups succeed, pruning preserves at least one complete,
+  gzip-integrity-checked backup for each of the previous 14 UTC calendar days
+  and separately preserves the latest restore-verified backup. Repeated
+  backups within one day cannot displace another day's only restore point.
+- V26: The Tier 0 sweep never materializes the full pending-track set in
+  process memory; each query returns at most one bounded page.
+- V27: A pipeline run stops admitting work at its three-hour deadline, waits
+  only for the current bounded batch to finish, records partial results, and
+  leaves all unclaimed work eligible for the next run.
+- V28: A download claim has an owner and expiring heartbeat. Only its current
+  owner can complete or release it; stale claims become reclaimable after
+  expiry, while a renewed live claim is never reset.
+- V29: Every provider HTTP call and subprocess in the download path has an
+  explicit finite timeout. Timed-out subprocess trees are terminated and
+  temporary artifacts are cleaned; thread cancellation is not treated as
+  stopping blocked I/O.
+- V30: With downloads enabled and eligible work pending, sustained stale
+  progress raises an alert. Automatic recovery restarts only the daemon, only
+  after repeated stale checks, and respects the existing restart cooldown.
+- V31: The built image's yt-dlp version equals the exact requirements pin;
+  runtime checks may report drift but never install or upgrade packages.
+  Normal queue processing remains gated until the five-track canary is checked.
+- V32: Vitest remains capped at two workers; the full frontend suite is run
+  separately from heavy backend tests/builds on the self-hosted machine.
+- V33: Every bearer-protected API operation exposes its Authorization header
+  dependency in the OpenAPI schema and the committed schema snapshot.
+- V34: WebSocket auth tests set the daemon's imported test token explicitly;
+  valid, invalid, and missing-token assertions do not depend on test import order.
+- V35: Tier 0 download attempts honor the configured inter-track delay across
+  pagination boundaries; paging never turns the delay into a per-page pause.
+- V36: Stale-progress alerts and recovery require at least one pending track
+  that is unblocked and due for retry; total pending counts remain informational.
+- V37: A download worker's expected claim owner is verified and fenced through
+  organization metadata commit; a stale owner cannot mutate another owner's row.
+
+### Tasks
+
+| ID | Task | Files | Acceptance | Status |
+|---|---|---|---|---|
+| T28 | Protect API data and default network binding | `docker-compose.yml`, `src/daemon.py`, `scripts/musicstream_self_heal.ps1`, `frontend/src/services/api.ts`, `frontend/src/components/TokenPrompt.tsx`, `frontend/src/__tests__/TokenPrompt.test.tsx`, `tests/test_integration_endpoints.py`, `README.md` | Unauthenticated library/data requests fail; valid bearer requests succeed; `/health` and OAuth still work; Compose binds loopback by default; remote tunnel/proxy use is documented and authenticated. | done |
+| T29 | Enforce the 14-day backup window | `src/core/config.py`, `src/core/tasks.py`, `.env.example`, `README.md`, `tests/test_backup_robustness.py` | Tests with multiple backups per day preserve one complete backup per UTC day for 14 days, protect the latest restore-verified backup, and prove the count limit cannot shorten the recovery window. | done |
+| T30 | Bound pipeline runs and page Tier 0 work | `src/ingestion/downloader.py`, `src/core/tasks.py`, `src/core/config.py`, `.env.example`, `tests/test_downloader.py`, `tests/test_download_pipeline_overlap.py` | Query memory stays bounded on a large pending set; a run stops admitting work at its deadline or track cap, waits only for its bounded active batch, releases the pipeline lock, records partial counts, and a later run continues without skipping pending tracks. | done |
+| T31 | Make download claims renewable and fenced | `src/ingestion/downloader.py`, `src/core/tasks.py`, `src/models.py`, `migrations/versions/`, `tests/test_downloader.py`, `tests/test_tasks.py` | Tests prove heartbeat renewal prevents reclaim, expiry permits one new owner, and an expired owner cannot commit completion or clear the new owner's claim. Add a migration only if existing claim fields cannot satisfy this contract. | done |
+| T32 | Bound provider HTTP calls | `src/ingestion/`, `src/discovery/`, `src/core/tasks.py`, `tests/test_downloader.py`, `tests/test_spotify_transient_retry.py`, `tests/test_listenbrainz.py`, `tests/test_tagger.py`, `tests/test_lyrics.py` | Every provider HTTP boundary has finite connect/read deadlines; simulated hangs return within the deadline and leave no active claim or unhandled worker. | done |
+| T33 | Bound subprocesses and clean up timed-out processes | `src/services/transcode.py`, `src/core/tasks.py`, `src/ingestion/downloader.py`, `tests/test_transcode.py`, `tests/test_backup_robustness.py` | Every subprocess has a finite deadline; timeout terminates its process tree, cleans temporary artifacts, and releases any associated claim. | done |
+| T34 | Complete progress-based alert and recovery behavior | `src/core/tasks.py`, `src/daemon.py`, `scripts/musicstream_self_heal.ps1`, `src/core/config.py`, `tests/test_daemon_robustness.py` | Repeated stale-progress checks alert and restart only the daemon; empty/disabled queues do not restart; transient degradation and cooldown prevent restart loops. | done |
+| T35 | Gate releases with image verification and canary | `.github/workflows/docker-publish.yml`, `Dockerfile.daemon`, `requirements.txt`, `src/core/tasks.py`, `src/core/config.py`, `.env.example`, `tests/test_dependency_pins.py`, `RUNBOOK.md` | CI proves the built image has the pinned yt-dlp version and no runtime upgrade path; the release procedure sets `DOWNLOAD_PIPELINE_MAX_TRACKS=5`, reviews that canary, and removes the cap only after an explicit pass. | done |
+| T36 | Preserve resource-aware frontend validation | `frontend/vitest.config.ts`, `frontend/package.json`, `.github/workflows/ci.yml`, `frontend/src/__tests__`, `RUNBOOK.md` | `npm test` passes in an isolated run with at most two workers; frontend tests are not scheduled concurrently with the host's heavy backend test/build workload. | done |
+
+### Verification
+
+| Check | How |
+|---|---|
+| Backend regressions | `pytest tests/test_integration_endpoints.py tests/test_backup_robustness.py tests/test_downloader.py tests/test_download_pipeline_overlap.py tests/test_tasks.py tests/test_daemon_robustness.py` |
+| Backend quality gates | `ruff check src tests` and `mypy src` |
+| Frontend | `cd frontend && npm test`, then `npm run lint && npm run build` in a separate run |
+| Image and rollout | CI inspects the built image's installed yt-dlp version; operator runs and reviews the five-track canary before enabling normal queue processing |
+| Backup retention | Fixture backups across 15 UTC dates, including multiple same-day backups and verified markers; verify retained daily restore points and restore the newest verified dump |
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| Fourteen daily backups use more disk than the current two-copy policy | Measure compressed backup size and available disk before rollout; alert on backup failure and low space without deleting the last known-good backup |
+| A three-hour run cap reduces work per scheduler tick | Measure real throughput during rollout; persisted statuses allow subsequent runs to continue |
+| Lease expiry can race with a slow but live provider | Bound provider operations and fence every completion/release by claim owner |
+| Auth changes can disrupt dashboard/OAuth flows | Keep `/health` and OAuth redirects public; add unauthenticated, invalid-token, and valid-token route tests before rollout |

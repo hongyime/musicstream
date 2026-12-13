@@ -6,15 +6,15 @@ removed; driving the ASGI websocket scope keeps this version-independent.
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 
 os.environ.setdefault("SKIP_BACKGROUND_STARTUP", "1")
-os.environ.setdefault("DAEMON_API_TOKEN", "test-token")
 
 from src.daemon import app  # noqa: E402
 
 
-def test_ws_health_connects() -> None:
+def _run_ws(subprotocols: list[str]) -> list[dict]:
     sent: list[dict] = []
     state = {"connected": True}
 
@@ -37,10 +37,38 @@ def test_ws_health_connects() -> None:
         "scheme": "ws",
         "client": ("127.0.0.1", 12345),
         "server": ("testserver", 80),
-        "subprotocols": [],
+        "subprotocols": subprotocols,
         "http_version": "1.1",
     }
 
     asyncio.run(app(scope, receive, send))
+    return sent
 
-    assert any(m.get("type") == "websocket.accept" for m in sent), sent
+
+def test_ws_health_connects_with_bearer_auth(monkeypatch) -> None:
+    monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    encoded = base64.urlsafe_b64encode(b"test-token").decode().rstrip("=")
+    sent = _run_ws(["musicstream.v1", f"bearer.{encoded}"])
+
+    assert any(
+        m.get("type") == "websocket.accept"
+        and m.get("subprotocol") == "musicstream.v1"
+        for m in sent
+    ), sent
+
+
+def test_ws_health_rejects_missing_bearer_auth(monkeypatch) -> None:
+    monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    sent = _run_ws(["musicstream.v1"])
+
+    assert not any(m.get("type") == "websocket.accept" for m in sent), sent
+    assert any(m.get("type") == "websocket.close" for m in sent), sent
+
+
+def test_ws_health_rejects_invalid_bearer_auth(monkeypatch) -> None:
+    monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    encoded = base64.urlsafe_b64encode(b"wrong-token").decode().rstrip("=")
+    sent = _run_ws(["musicstream.v1", f"bearer.{encoded}"])
+
+    assert not any(m.get("type") == "websocket.accept" for m in sent), sent
+    assert any(m.get("type") == "websocket.close" for m in sent), sent

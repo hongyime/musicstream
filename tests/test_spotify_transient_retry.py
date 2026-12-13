@@ -50,3 +50,25 @@ def test_non_network_errors_are_not_retried():
     with pytest.raises(ValueError):
         s._spotify_call(call)
     assert calls["n"] == 1
+
+
+def test_spotify_client_and_auth_manager_have_finite_timeouts(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import src.ingestion.scraper as scraper
+    from src.core.config import SPOTIFY_HTTP_TIMEOUT_SECONDS
+
+    auth_manager = MagicMock()
+    auth_manager.validate_token.return_value = {"access_token": "test"}
+    monkeypatch.setattr(scraper, "SPOTIFY_CLIENT_SECRET", "")
+    monkeypatch.setattr(scraper, "CacheFileHandler", MagicMock())
+    auth_factory = MagicMock(return_value=auth_manager)
+    monkeypatch.setattr(scraper, "SpotifyPKCE", auth_factory)
+    spotify_factory = MagicMock()
+    monkeypatch.setattr(scraper.spotipy, "Spotify", spotify_factory)
+
+    client = SpotifyScraper("test-client")
+    client.sp
+
+    assert auth_factory.call_args.kwargs["requests_timeout"] == SPOTIFY_HTTP_TIMEOUT_SECONDS
+    assert spotify_factory.call_args.kwargs["requests_timeout"] == SPOTIFY_HTTP_TIMEOUT_SECONDS

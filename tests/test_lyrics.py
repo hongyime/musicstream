@@ -72,6 +72,7 @@ def test_synced_lyrics_write_lrc_sidecar_and_uslt(mp3, fetcher_factory):
     params = http.get.call_args.kwargs["params"]
     assert params["track_name"] == "Song" and params["artist_name"] == "Band"
     assert params["duration"] == 10
+    assert http.get.call_args.kwargs["timeout"] == 10
 
 
 def test_plain_only_embeds_without_lrc(mp3, fetcher_factory):

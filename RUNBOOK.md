@@ -46,17 +46,39 @@ In-container Alembic CLI (status/downgrade/autogenerate):
 docker exec musicstream-daemon sh -c 'cd /app && alembic current'   # -> 0003 (head)
 ```
 
+### Required downloader release canary
+
+Before normal queue processing after a daemon image release:
+
+1. Confirm the publish workflow passed **Verify pinned yt-dlp version in production image**; it compares the installed package in the built image with the exact `requirements.txt` pin.
+2. Set `DOWNLOAD_PIPELINE_MAX_TRACKS=5` in the host `.env`, then recreate only the daemon so it receives the cap:
+   ```bash
+   docker compose up -d --force-recreate daemon
+   ```
+3. Review one complete pipeline pass in daemon logs and `daemon_runs`. Pass only when the pass stayed within five tracks, every attempted canary track downloaded successfully, no canary claim remains stuck, and daemon health is good. If fewer than five tracks were eligible, keep the cap and complete a later canary pass before approving.
+4. Only after an explicit operator pass, set `DOWNLOAD_PIPELINE_MAX_TRACKS=0` and recreate the daemon again. Zero removes the track-count cap; the three-hour time limit remains. If the canary fails or is inconclusive, leave the cap at five and investigate before continuing.
+
+### Resource-aware frontend validation
+
+Vitest is capped at two workers in `frontend/vitest.config.ts`. Run `cd frontend && npm test` as an isolated check; on the constrained host, do not overlap it with the full backend test suite or a heavy image build. CI keeps frontend checks on a GitHub-hosted runner, with lint, tests, and build executed sequentially in the frontend-only workflow.
+
 ---
 
 ## 3. Health & status
 
+The Compose stack binds daemon port 9079 to loopback by default. Only `/health`
+is public; deep health and operational data endpoints require the bearer token.
+For remote access, use a trusted tunnel or authenticated proxy rather than
+publishing the daemon port on all network interfaces.
+
 ```bash
+TOKEN=$(grep -E '^DAEMON_API_TOKEN=' .env | cut -d= -f2-)
 curl http://localhost:9079/health                       # shallow: DB only (Docker healthcheck) -> {"status":"ok"}
-curl http://localhost:9079/health/deep                  # DB + scheduler.running + last-run age; 503 if degraded
-curl http://localhost:9079/api/musicstream/stats        # totals: pending/downloaded/failed/active
-curl http://localhost:9079/api/musicstream/burn-rate    # downloads/hr + projected ETA
-curl http://localhost:9079/api/musicstream/metrics      # per-tier success/fail rates
-curl "http://localhost:9079/api/musicstream/tracks?status=downloading&limit=20"  # active rows
+curl -H "Authorization: Bearer $TOKEN" http://localhost:9079/health/deep                  # DB + scheduler.running + last-run age; 503 if degraded
+curl -H "Authorization: Bearer $TOKEN" http://localhost:9079/api/musicstream/stats        # totals: pending/downloaded/failed/active
+curl -H "Authorization: Bearer $TOKEN" http://localhost:9079/api/musicstream/burn-rate    # downloads/hr + projected ETA
+curl -H "Authorization: Bearer $TOKEN" http://localhost:9079/api/musicstream/metrics      # per-tier success/fail rates
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:9079/api/musicstream/tracks?status=downloading&limit=20"  # active rows
 ```
 > `/health/deep` can report `degraded` before startup step 3 starts APScheduler.
 > The scheduler starts before the later startup sync and download pipeline; tune
@@ -110,7 +132,6 @@ docker exec musicstream-postgres psql -U musicstream -d musicstream \
 
 Mutating endpoints require `Authorization: Bearer $DAEMON_API_TOKEN` (from `.env`):
 ```bash
-TOKEN=$(grep -E '^DAEMON_API_TOKEN=' .env | cut -d= -f2-)
 curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:9079/api/musicstream/sync
 # also: /integrity, /full-backfill, /saved-albums-sync, /followed-artists-sync,
 #       /liked-artists-expand?batch=N, /tracks/reset-failed, /backup
@@ -191,7 +212,7 @@ cookies expire (~24-48 hours). This is a common oversight — verify setup on ev
 
 4. Verify cookies are working:
    ```bash
-   curl -s http://localhost:9079/health/deep | jq '.provider_limiter.providers.youtube'
+   curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9079/health/deep | jq '.provider_limiter.providers.youtube'
    # Should show request_count > 0, failure_count = 0
    ```
 
@@ -355,12 +376,12 @@ The older stuck-download alert-only watchdog can still run from the Startup fold
 | Symptom | Action |
 |---|---|
 | Tracks stuck `downloading` | Restart daemon (boot reset requeues). Check `watchdog_stuck_downloads.sh` log. |
-| No downloads happening | `/health/deep` → is `scheduler_running`? Check `docker logs musicstream-daemon`; circuit breakers (`/api/musicstream/metrics`). |
+| No downloads happening | Authenticated `/health/deep` → is `scheduler_running`? Check `docker logs musicstream-daemon`; circuit breakers (authenticated `/api/musicstream/metrics`). |
 | Spotify account locked (1–2h) | librespot single-flight violated — confirm `--workers 1`, never run parallel librespot. Wait it out. |
 | yt-dlp broke "overnight" | A pinned backend needs a deliberate bump — see `requirements.txt` pins + Dependabot PRs. |
 | `ModuleNotFoundError: src.models` from alembic | `migrations/env.py` sys.path bootstrap missing — should be present (P1-1). |
 | OAuth "needs_auth" loop | Token file not writable — entrypoint chmods it; re-auth via `/auth/spotify/login`. |
-| Backlog ETA | `curl /api/musicstream/burn-rate`. If too slow, follow the `MAX_CONCURRENT_WORKERS` ramp above: `2`, then `3-4`; do not jump to `12`. |
+| Backlog ETA | `curl -H "Authorization: Bearer $TOKEN" http://localhost:9079/api/musicstream/burn-rate`. If too slow, follow the `MAX_CONCURRENT_WORKERS` ramp above: `2`, then `3-4`; do not jump to `12`. |
 
 Logs: `docker logs musicstream-daemon` (console) and `./logs/musicstream.log` (+ `errors.log`).
 The file logger self-heals via a 60s watchdog after uvicorn's dictConfig wipes handlers.
@@ -409,8 +430,8 @@ Run this checklist after every deployment to a new or rebuilt Linux host:
 |------|---------|----------|
 | 1. Docker containers running | `docker ps` | `musicstream-daemon`, `musicstream-postgres`, `musicstream-yt-pot-provider` all `Up (healthy)` |
 | 2. Health check | `curl -s http://localhost:9079/health` | `{"status":"ok","db":true}` |
-| 3. Deep health | `curl -s http://localhost:9079/health/deep` | `status: ok`, `scheduler_running: true`, `reasons: []` |
-| 4. Downloads active | `curl -s http://localhost:9079/health/deep \| jq .download_liveness` | `downloading > 0` or `success_1h > 0` |
+| 3. Deep health | `curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9079/health/deep` | `status: ok`, `scheduler_running: true`, `reasons: []` |
+| 4. Downloads active | `curl -s -H "Authorization: Bearer $TOKEN" http://localhost:9079/health/deep \| jq .download_liveness` | `downloading > 0` or `success_1h > 0` |
 | 5. YouTube cookies | `systemctl list-timers musicstream-youtube-cookie-sync*` | Timer shows `NEXT` run time |
 | 6. Cookie freshness | `ls -la ~/Projects/musicstream/cookies.txt` | File modified <24h ago |
 | 7. No bot_challenge | `docker logs musicstream-daemon 2>&1 \| grep -c bot_challenge` | Returns `0` or low count |

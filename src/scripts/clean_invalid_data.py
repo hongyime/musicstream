@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.db import get_session
+from src.core.config import SPOTIFY_HTTP_TIMEOUT_SECONDS
 from src.models import Track
 from sqlalchemy import or_
 
@@ -33,8 +34,12 @@ def check_spotify_exists(spotify_id: str) -> bool:
         client_credentials_manager = SpotifyClientCredentials(
             client_id=client_id,
             client_secret=client_secret,
+            requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
         )
-        sp = spotipy.Spotify(client_credentials_manager=client_credentials_manager)
+        sp = spotipy.Spotify(
+            client_credentials_manager=client_credentials_manager,
+            requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
+        )
         
         track = sp.track(spotify_id)
         return track is not None

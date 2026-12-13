@@ -30,7 +30,7 @@ def test_overlapping_pipeline_does_not_create_more_workers(
     release = Event()
     monkeypatch.setenv("LIBRESPOT_SWEEP_CONCURRENT", concurrent_sweep)
 
-    def drain_pending(_session: None) -> tuple[int, int]:
+    def drain_pending(_session: None, **_kwargs) -> tuple[int, int]:
         if not entered.is_set():
             entered.set()
             assert release.wait(5), "Test must release the active pipeline"
@@ -57,3 +57,31 @@ def test_pipeline_setup_failure_releases_guard(pipeline_factory: Mock) -> None:
     ]
     assert tasks.download_pipeline(10) == (0, 0)
     assert tasks.download_pipeline(11) == (1, 0)
+
+
+def test_pipeline_passes_shared_deadline_and_track_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(tasks, "DOWNLOAD_PIPELINE_MAX_SECONDS", 120, raising=False)
+    monkeypatch.setattr(tasks, "DOWNLOAD_PIPELINE_MAX_TRACKS", 5, raising=False)
+    monkeypatch.setattr(tasks.time, "monotonic", lambda: 1000.0)
+    monkeypatch.setattr(tasks, "_record_run_start", lambda _kind: 17)
+    completions: list[tuple[int, int, int]] = []
+    monkeypatch.setattr(
+        tasks,
+        "_record_run_complete",
+        lambda *, run_id, downloaded, failed: completions.append(
+            (run_id, downloaded, failed),
+        ),
+    )
+    run_args: list[tuple[int, float, int]] = []
+
+    def run_pipeline(run_id, *, deadline, max_tracks):
+        run_args.append((run_id, deadline, max_tracks))
+        return 2, 1
+
+    monkeypatch.setattr(tasks, "_run_download_pipeline", run_pipeline)
+
+    assert tasks.download_pipeline(run_type="test") == (2, 1)
+    assert run_args == [(17, 1120.0, 5)]
+    assert completions == [(17, 2, 1)]

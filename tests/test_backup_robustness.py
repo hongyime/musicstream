@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import gzip
+from datetime import datetime, time as datetime_time, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -21,7 +23,7 @@ def test_backup_publishes_only_complete_unique_dump(tmp_path, monkeypatch):
         dump_path.write_bytes(gzip.compress(b"-- complete dump"))
         return MagicMock(returncode=0, stderr="")
 
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     result = tasks.db_backup()
 
     assert result is not None
@@ -41,13 +43,28 @@ def test_backup_failure_removes_partial_dump_and_never_publishes(tmp_path, monke
         Path(command[command.index("--file") + 1]).write_text("partial", encoding="utf-8")
         return MagicMock(returncode=1, stderr="dump failed")
 
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     assert tasks.db_backup() is None
     assert list(tmp_path.iterdir()) == []
 
 
+def test_backup_timeout_removes_partial_dump_and_releases_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
+
+    def timeout(command, **kwargs):
+        Path(command[command.index("--file") + 1]).write_text("partial", encoding="utf-8")
+        raise tasks.subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(tasks, "run_with_timeout", timeout)
+    assert tasks.db_backup() is None
+    assert list(tmp_path.iterdir()) == []
+    assert tasks._BACKUP_LOCK.acquire(blocking=False)
+    tasks._BACKUP_LOCK.release()
+
+
 def test_backup_lock_skips_overlapping_invocation(monkeypatch):
-    monkeypatch.setattr(tasks.subprocess, "run", lambda *args, **kwargs: pytest.fail("pg_dump must not run"))
+    monkeypatch.setattr(tasks, "run_with_timeout", lambda *args, **kwargs: pytest.fail("pg_dump must not run"))
     tasks._BACKUP_LOCK.acquire()
     try:
         assert tasks.db_backup() is None
@@ -132,6 +149,51 @@ def test_backup_retention_preserves_latest_and_verified_and_removes_pruned_marke
     assert not pruned_marker.exists()
 
 
+def test_backup_retention_keeps_daily_restore_points_beyond_count_limit(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
+    monkeypatch.setattr(tasks, "BACKUP_RETENTION_DAYS", 14)
+    monkeypatch.setattr(tasks, "BACKUP_KEEP_COUNT", 1)
+
+    today = datetime.now(timezone.utc).date()
+    daily_backups: dict[int, Path] = {}
+    for age_days in range(15):
+        backup = tmp_path / f"musicstream_day_{age_days}.sql.gz"
+        backup.write_bytes(gzip.compress(b"-- complete backup"))
+        stamp = datetime.combine(
+            today - timedelta(days=age_days),
+            datetime_time(hour=12),
+            tzinfo=timezone.utc,
+        ).timestamp()
+        os.utime(backup, (stamp, stamp))
+        daily_backups[age_days] = backup
+
+    same_day_extra = tmp_path / "musicstream_today_extra.sql.gz"
+    same_day_extra.write_bytes(gzip.compress(b"-- extra startup backup"))
+    today_extra_stamp = datetime.combine(
+        today, datetime_time(hour=10), tzinfo=timezone.utc,
+    ).timestamp()
+    os.utime(same_day_extra, (today_extra_stamp, today_extra_stamp))
+
+    verified = tmp_path / "musicstream_old_verified.sql.gz"
+    verified.write_bytes(gzip.compress(b"-- restore-verified backup"))
+    verified_stamp = datetime.combine(
+        today - timedelta(days=30),
+        datetime_time(hour=12),
+        tzinfo=timezone.utc,
+    ).timestamp()
+    os.utime(verified, (verified_stamp, verified_stamp))
+    (tmp_path / f"{verified.name}.verified").touch()
+
+    tasks._prune_backups()
+
+    assert all(daily_backups[age].exists() for age in range(14))
+    assert not daily_backups[14].exists()
+    assert not same_day_extra.exists()
+    assert verified.exists()
+
+
 def test_restore_verification_stops_on_restore_error_and_cleans_database(tmp_path, monkeypatch):
     monkeypatch.setattr(tasks, "BACKUP_DIR", tmp_path)
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pw@db/musicstream")
@@ -150,7 +212,7 @@ def test_restore_verification_stops_on_restore_error_and_cleans_database(tmp_pat
             self.returncode = 1
 
     _FakePsql.instances = []
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     monkeypatch.setattr(tasks.subprocess, "Popen", _FailingPsql)
     assert tasks.verify_backup_restore() is False
     assert len(_FakePsql.instances) == 1
@@ -178,7 +240,7 @@ def test_restore_verification_checks_all_tables_and_track_data(tmp_path, monkeyp
         return MagicMock(returncode=0, stderr="", stdout="")
 
     _FakePsql.instances = []
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     monkeypatch.setattr(tasks.subprocess, "Popen", _FakePsql)
     assert tasks.verify_backup_restore() is True
     assert _FakePsql.instances[0].stdin.getvalue() == b"-- dump", "legacy .sql streams as-is"
@@ -222,7 +284,6 @@ def test_orphan_inventory_job_uses_configured_week_interval(monkeypatch):
 
 
 # ── C2: gzip-compressed dumps ─────────────────────────────────────────────────
-import gzip  # noqa: E402
 
 SQL = "-- PostgreSQL database dump\nCREATE TABLE tracks (id int);\n" + ("INSERT INTO tracks VALUES (1);\n" * 2000)
 
@@ -241,7 +302,7 @@ def test_backup_writes_gzip_dump_with_pg_dump_compression(tmp_path, monkeypatch)
             fh.write(SQL)
         return MagicMock(returncode=0, stderr="")
 
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     published = Path(tasks.db_backup())
 
     assert published.name.endswith(".sql.gz")
@@ -262,7 +323,7 @@ def test_backup_rejects_corrupt_gzip_output(tmp_path, monkeypatch):
         out.write_bytes(good[: len(good) // 2])  # truncated stream
         return MagicMock(returncode=0, stderr="")
 
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     assert tasks.db_backup() is None
     assert list(tmp_path.iterdir()) == []
 
@@ -326,7 +387,7 @@ def test_restore_verification_streams_decompressed_sql_into_psql(tmp_path, monke
             return MagicMock(returncode=0, stderr="", stdout="2000\n")
         return MagicMock(returncode=0, stderr="", stdout="")
 
-    monkeypatch.setattr(tasks.subprocess, "run", fake_run)
+    monkeypatch.setattr(tasks, "run_with_timeout", fake_run)
     monkeypatch.setattr(tasks.subprocess, "Popen", _FakePsql)
 
     assert tasks.verify_backup_restore() is True
@@ -334,6 +395,22 @@ def test_restore_verification_streams_decompressed_sql_into_psql(tmp_path, monke
     assert "ON_ERROR_STOP=1" in psql.command
     assert psql.stdin.getvalue() == SQL.encode(), "psql must receive plain SQL, not gzip bytes"
     assert (tmp_path / "musicstream_test.sql.gz.verified").exists()
+
+
+def test_stream_restore_times_out_and_terminates_process(tmp_path):
+    import subprocess
+    import sys
+
+    dump = tmp_path / "musicstream_test.sql"
+    dump.write_text("-- dump", encoding="utf-8")
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        tasks._stream_sql_into_psql(
+            dump,
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            os.environ.copy(),
+            timeout=0.1,
+        )
 
 
 # ── C2: honest yt-dlp drift check (no in-container pip) ───────────────────────

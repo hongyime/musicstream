@@ -30,7 +30,7 @@ from spotipy.oauth2 import SpotifyOAuth, SpotifyPKCE
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.core.config import SPOTIFY_CLIENT_SECRET
+from src.core.config import SPOTIFY_CLIENT_SECRET, SPOTIFY_HTTP_TIMEOUT_SECONDS
 from src.exceptions import SpotifyRateLimitError
 from src.models import Source, SourceType, Track, TrackStatus, track_sources
 from src.rate_limiter import ServiceRateLimiter, get_adaptive_provider_limiter
@@ -157,6 +157,7 @@ class SpotifyScraper:
                     scope=_SCOPES,
                     open_browser=False,
                     cache_handler=cache_handler,
+                    requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
                 )
             else:
                 auth_manager = SpotifyPKCE(
@@ -165,6 +166,7 @@ class SpotifyScraper:
                     scope=_SCOPES,
                     open_browser=False,
                     cache_handler=cache_handler,
+                    requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
                 )
             # If no valid cached token exists, raise instead of blocking for
             # manual OAuth input (which hangs forever in a headless container).
@@ -175,7 +177,10 @@ class SpotifyScraper:
                     "then mount the resulting file into the container via "
                     "SPOTIFY_TOKEN_CACHE or the default /app/spotify_token.json volume mount."
                 )
-            self._sp = spotipy.Spotify(auth_manager=auth_manager)
+            self._sp = spotipy.Spotify(
+                auth_manager=auth_manager,
+                requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
+            )
             logger.info("Spotify client initialised (token from %s).", cache_path)
         return self._sp
 

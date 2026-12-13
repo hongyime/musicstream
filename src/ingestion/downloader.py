@@ -32,7 +32,7 @@ from typing import Any, Optional, cast
 
 import yt_dlp  # type: ignore[import-untyped]
 from yt_dlp.networking.impersonate import ImpersonateTarget
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -284,6 +284,10 @@ logger.info("Worker concurrency set to: MAX_CONCURRENT=%d", MAX_CONCURRENT)
 # row is the only one that can be left DOWNLOADING — and lifespan resets that.
 # threading.Event is used because the sweeps run in worker threads.
 _shutting_down = threading.Event()
+_CLAIM_HEARTBEAT_INTERVAL_S = 60.0
+_claim_heartbeat_local = threading.local()
+_active_claim_owners: dict[int, str] = {}
+_active_claim_owners_lock = threading.Lock()
 
 
 def request_shutdown() -> None:
@@ -295,7 +299,7 @@ def _utcnow() -> datetime:
 
 
 def _claim_owner() -> str:
-    return f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident()}"
+    return f"{socket.gethostname()}:{os.getpid()}:{threading.get_ident()}:{uuid.uuid4().hex}"
 
 
 def _clear_download_claim(track: Track) -> None:
@@ -303,6 +307,94 @@ def _clear_download_claim(track: Track) -> None:
     track.heartbeat_at = None
     track.claim_owner = None
     track.daemon_run_id = None
+
+
+def _renew_download_claim(session: Session, track_id: int, owner: str) -> bool:
+    """Renew a claim only while this worker still owns the downloading row."""
+    now = _utcnow()
+    with session.no_autoflush:
+        result = session.execute(
+            update(Track)
+            .where(
+                Track.id == track_id,
+                Track.status == TrackStatus.DOWNLOADING.value,
+                Track.claim_owner == owner,
+            )
+            .values(heartbeat_at=now)
+            .execution_options(synchronize_session=False)
+        )
+    if cast(CursorResult, result).rowcount != 1:
+        session.rollback()
+        return False
+    session.commit()
+    return True
+
+
+def _lock_current_download_claim(
+    session: Session, track_id: int, owner: str,
+) -> bool:
+    """Lock the claim row until the caller commits its fenced state changes."""
+    with session.no_autoflush:
+        current_owner = session.execute(
+            select(Track.claim_owner)
+            .where(Track.id == track_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+    if current_owner != owner:
+        session.rollback()
+        return False
+    return True
+
+
+class _DownloadClaimHeartbeat:
+    def __init__(self, track_id: int, owner: str) -> None:
+        self.track_id = track_id
+        self.owner = owner
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"claim-heartbeat-{track_id}",
+            daemon=True,
+        )
+
+    def start(self) -> None:
+        with _active_claim_owners_lock:
+            _active_claim_owners[self.track_id] = self.owner
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        with _active_claim_owners_lock:
+            if _active_claim_owners.get(self.track_id) == self.owner:
+                _active_claim_owners.pop(self.track_id, None)
+        if self._thread.is_alive():
+            logger.error(
+                "Claim heartbeat thread did not stop for track %d", self.track_id,
+            )
+
+    def _run(self) -> None:
+        from src.db import get_session
+
+        while not self._stop.wait(_CLAIM_HEARTBEAT_INTERVAL_S):
+            try:
+                with get_session() as session:
+                    if not _renew_download_claim(session, self.track_id, self.owner):
+                        logger.warning(
+                            "Download claim lost for track %d; stopping heartbeat",
+                            self.track_id,
+                        )
+                        return
+            except Exception as exc:
+                logger.error(
+                    "Could not renew download claim for track %d: %s",
+                    self.track_id, exc, exc_info=True,
+                )
+
+
+def _active_claim_owner(track_id: int) -> str | None:
+    with _active_claim_owners_lock:
+        return _active_claim_owners.get(track_id)
 
 
 class DownloadOrchestrator:
@@ -396,9 +488,15 @@ class DownloadOrchestrator:
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
-    def download_pending(self, session: Session) -> tuple[int, int]:
+    def download_pending(
+        self,
+        session: Session,
+        *,
+        deadline: float | None = None,
+        max_tracks: int = 0,
+    ) -> tuple[int, int]:
         """
-        Download all pending tracks using MAX_CONCURRENT parallel workers.
+        Download pending tracks in bounded pages and worker batches.
 
         Returns:
             (downloaded, failed) counts.
@@ -419,27 +517,30 @@ class DownloadOrchestrator:
         # 30 min is provably crashed.
         from datetime import datetime, timedelta, timezone
         stuck_cutoff = datetime.now(timezone.utc) - timedelta(minutes=30)
-        stuck = (
-            session.execute(
-                select(Track).where(
-                    Track.status == TrackStatus.DOWNLOADING.value,
-                    or_(
-                        Track.heartbeat_at < stuck_cutoff,
-                        (Track.heartbeat_at.is_(None)) & (Track.updated_at < stuck_cutoff),
-                    ),
-                )
+        stuck_result = session.execute(
+            update(Track)
+            .where(
+                Track.status == TrackStatus.DOWNLOADING.value,
+                or_(
+                    Track.heartbeat_at < stuck_cutoff,
+                    (Track.heartbeat_at.is_(None)) & (Track.updated_at < stuck_cutoff),
+                ),
             )
-            .scalars()
-            .all()
+            .values(
+                status=TrackStatus.PENDING.value,
+                claimed_at=None,
+                heartbeat_at=None,
+                claim_owner=None,
+                daemon_run_id=None,
+            )
+            .execution_options(synchronize_session=False)
         )
-        if stuck:
-            for t in stuck:
-                t.status = TrackStatus.PENDING.value
-                _clear_download_claim(t)
-            session.flush()
+        stuck_count = cast(CursorResult, stuck_result).rowcount or 0
+        if stuck_count:
+            session.commit()
             logger.info(
                 "Reset %d stuck DOWNLOADING tracks (updated_at < %s) to PENDING",
-                len(stuck), stuck_cutoff.isoformat(),
+                stuck_count, stuck_cutoff.isoformat(),
             )
 
         # P2-4 memory fix: hydrate only Track.id, and (B1) page through the
@@ -447,7 +548,17 @@ class DownloadOrchestrator:
         # backlog never materialises as one Python list.
         retry_cutoff = _utcnow()
 
+        max_tracks = max(0, int(max_tracks))
+        admitted = 0
+
         def _next_chunk(last_id: int) -> list[int]:
+            if deadline is not None and time.monotonic() >= deadline:
+                return []
+            limit = _PENDING_CHUNK_SIZE
+            if max_tracks:
+                limit = min(limit, max_tracks - admitted)
+            if limit <= 0:
+                return []
             ids = list(
                 session.execute(
                     select(Track.id)
@@ -458,7 +569,7 @@ class DownloadOrchestrator:
                         or_(Track.next_retry_at.is_(None), Track.next_retry_at <= retry_cutoff),
                     )
                     .order_by(Track.id)
-                    .limit(_PENDING_CHUNK_SIZE)
+                    .limit(limit)
                 ).scalars()
             )
             session.commit()
@@ -510,13 +621,27 @@ class DownloadOrchestrator:
                         )
                         stopped = True
                         break
+                    if deadline is not None and time.monotonic() >= deadline:
+                        logger.info("Download sweep deadline reached; stopping new work.")
+                        stopped = True
+                        break
                     if batch_num:
                         # Reduced to 5 seconds for 10+ workers - balances speed + API safety
                         delay_seconds = 5 if MAX_CONCURRENT >= 10 else 10
                         logger.debug("Pausing %d seconds before next batch...", delay_seconds)
                         time.sleep(delay_seconds)
+                        if deadline is not None and time.monotonic() >= deadline:
+                            logger.info("Download sweep deadline reached during batch pause.")
+                            stopped = True
+                            break
                     batch_num += 1
                     batch_track_ids = chunk[start_idx:start_idx + batch_size]
+                    if max_tracks:
+                        batch_track_ids = batch_track_ids[:max_tracks - admitted]
+                    if not batch_track_ids:
+                        stopped = True
+                        break
+                    admitted += len(batch_track_ids)
                     logger.info("Processing batch %d (%d tracks)", batch_num, len(batch_track_ids))
 
                     futures = {executor.submit(_download_one, tid): tid for tid in batch_track_ids}
@@ -534,7 +659,7 @@ class DownloadOrchestrator:
                             downloaded += 1
                         else:
                             failed += 1
-                if not stopped:
+                if not stopped and (not max_tracks or admitted < max_tracks):
                     chunk = _next_chunk(chunk[-1])
 
         logger.info(
@@ -547,6 +672,9 @@ class DownloadOrchestrator:
         session: Session,
         per_track_timeout: float = 90.0,
         max_seconds: float = 0.0,
+        *,
+        deadline: float | None = None,
+        max_tracks: int = 0,
     ) -> tuple[int, int]:
         """
         Single-worker librespot pre-sweep: every pending track gets a genuine
@@ -556,12 +684,11 @@ class DownloadOrchestrator:
           per_track_timeout — max seconds for a single track's librespot attempt.
             stream.read() is blocking, so we run each attempt in a thread and
             join with this timeout.  Prevents one hung connection blocking the sweep.
-          max_seconds — total budget for the whole sweep.  Stops early so the
-            pooled fallback batch still runs in the same cycle.
+          max_seconds — total budget for the whole sweep. Stops early so the
+            pooled fallback batch can use the remaining pipeline budget.
             Default 0 means: read LIBRESPOT_SWEEP_MAX_SECONDS env (default 7200s).
-            2026-09-18: made env-configurable so a rate-limited librespot phase
-            can be capped short (30 min) instead of eating the whole 2h window
-            while the yt-dlp batch waits.
+          deadline — absolute shared pipeline deadline from time.monotonic().
+          max_tracks — maximum candidates admitted by this phase; 0 is unlimited.
 
         Returns:
             (downloaded, failed) counts.
@@ -575,32 +702,40 @@ class DownloadOrchestrator:
         from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
         from src.db import get_session
 
-        # P2-4 memory fix: fetch only the three columns the loop actually reads
-        # (id, spotify_id, title) so 100k+ pending tracks don't materialise as
-        # full ORM rows in Postgres RAM. See download_pending() for context.
-        pending = list(
-            session.execute(
-                select(Track.id, Track.spotify_id, Track.title).where(
-                    Track.status == TrackStatus.PENDING.value,
-                    Track.blocked.is_(False),  # §W3 V7
-                    or_(Track.next_retry_at.is_(None), Track.next_retry_at <= _utcnow()),
-                )
-            )
-        )
-        session.commit()
-
-        if not pending:
-            return 0, 0
-
-        logger.info(
-            "librespot pre-sweep: %d pending tracks (per_track=%.0fs total=%.0fs)",
-            len(pending), per_track_timeout, max_seconds,
-        )
+        max_tracks = max(0, int(max_tracks))
+        retry_cutoff = _utcnow()
         downloaded = 0
         failed = 0
         sweep_start = time.monotonic()
+        last_id = 0
+        admitted = 0
+        # Keep the account-wide delay between attempts, including across pages.
+        inter_track_sleep = float(os.environ.get("LIBRESPOT_INTER_TRACK_SLEEP", "10"))
+        last_attempt_completed_at: float | None = None
 
         _lib_tiers = [("tier0_librespot", self._tier0_librespot)]
+
+        def _next_page(limit: int) -> list[Any]:
+            rows = list(
+                session.execute(
+                    select(Track.id, Track.spotify_id, Track.title)
+                    .where(
+                        Track.id > last_id,
+                        Track.status == TrackStatus.PENDING.value,
+                        Track.blocked.is_(False),  # §W3 V7
+                        Track.spotify_id.isnot(None),
+                        Track.spotify_id != "",
+                        or_(
+                            Track.next_retry_at.is_(None),
+                            Track.next_retry_at <= retry_cutoff,
+                        ),
+                    )
+                    .order_by(Track.id)
+                    .limit(limit)
+                )
+            )
+            session.commit()
+            return rows
 
         def _librespot_one(track_id: int) -> bool:
             """Download one track via librespot in its OWN session — no cross-thread
@@ -612,65 +747,106 @@ class DownloadOrchestrator:
                 return self.download_track(t, ws, _lib_tiers)
 
         with ThreadPoolExecutor(max_workers=1) as executor:
-            for track_id, track_spotify_id, track_title in pending:
+            while True:
                 if _shutting_down.is_set():
                     logger.warning("Shutdown requested; aborting librespot pre-sweep.")
                     break
-                if time.monotonic() - sweep_start > max_seconds:
-                    logger.info("librespot pre-sweep: total time limit reached after %.0fs", max_seconds)
+                now = time.monotonic()
+                if now - sweep_start >= max_seconds or (deadline is not None and now >= deadline):
+                    logger.info("librespot pre-sweep time budget reached after %.0fs", now - sweep_start)
                     break
-                if not track_spotify_id:
-                    continue
-                try:
-                    future = executor.submit(_librespot_one, track_id)
+                limit = _PENDING_CHUNK_SIZE
+                if max_tracks:
+                    limit = min(limit, max_tracks - admitted)
+                if limit <= 0:
+                    break
+                pending = _next_page(limit)
+                if not pending:
+                    break
+                logger.info(
+                    "librespot pre-sweep page: %d candidates (per_track=%.0fs)",
+                    len(pending), per_track_timeout,
+                )
+                page_last_id = pending[-1][0]
+                for track_id, _track_spotify_id, track_title in pending:
+                    now = time.monotonic()
+                    if _shutting_down.is_set():
+                        logger.warning("Shutdown requested; aborting librespot pre-sweep.")
+                        break
+                    if last_attempt_completed_at is not None and inter_track_sleep > 0:
+                        remaining_sleep = inter_track_sleep - (now - last_attempt_completed_at)
+                        if remaining_sleep > 0:
+                            if (
+                                now - sweep_start + remaining_sleep >= max_seconds
+                                or (deadline is not None and now + remaining_sleep >= deadline)
+                            ):
+                                logger.info(
+                                    "librespot pre-sweep time budget reached before next track"
+                                )
+                                break
+                            time.sleep(remaining_sleep)
+                            now = time.monotonic()
+                    if _shutting_down.is_set():
+                        logger.warning("Shutdown requested; aborting librespot pre-sweep.")
+                        break
+                    if now - sweep_start >= max_seconds or (deadline is not None and now >= deadline):
+                        logger.info("librespot pre-sweep time budget reached after %.0fs", now - sweep_start)
+                        break
+                    admitted += 1
                     try:
-                        success = future.result(timeout=per_track_timeout)
-                    except FuturesTimeout:
-                        future.cancel()
-                        logger.warning(
-                            "librespot per-track timeout (%.0fs) for track %d ('%s')",
-                            per_track_timeout, track_id, track_title,
-                        )
-                        # Tell the worker THIS attempt was killed so its download_track
-                        # loop skips recording — the main thread writes the single
-                        # authoritative rate_limited row below. Single global is safe:
-                        # max_workers=1 means exactly one in-flight librespot attempt.
-                        _librespot_kill_event.set()
-                        # F3: future.cancel() is a no-op on a worker blocked in a C-level
-                        # socket read. Nulling the singleton makes the next read raise
-                        # (closed socket) so the hung worker exits; the session rebuilds.
-                        global _librespot_session
+                        future = executor.submit(_librespot_one, track_id)
                         try:
-                            old = _librespot_session
-                            _librespot_session = None
-                            if old is not None and hasattr(old, "close"):
-                                old.close()
-                        except Exception as _close_exc:  # noqa: BLE001
-                            logger.debug("librespot session close on timeout: %s", _close_exc)
-                        # Wait briefly for the killed worker to observe the kill and exit
-                        # before we record + clear, so it cannot race us into a double row.
-                        try:
-                            future.result(timeout=_LIBRESPOT_KILL_GRACE_S)
-                        except Exception:  # noqa: BLE001 - grace timeout or worker error
-                            pass
-                        self._record_librespot_timeout(track_id)
-                        _librespot_kill_event.clear()
-                        success = False
-                    if success:
-                        downloaded += 1
-                    else:
+                            success = future.result(timeout=per_track_timeout)
+                        except FuturesTimeout:
+                            future.cancel()
+                            logger.warning(
+                                "librespot per-track timeout (%.0fs) for track %d ('%s')",
+                                per_track_timeout, track_id, track_title,
+                            )
+                            # Tell the worker THIS attempt was killed so its download_track
+                            # loop skips recording — the main thread writes the single
+                            # authoritative rate_limited row below. Single global is safe:
+                            # max_workers=1 means exactly one in-flight librespot attempt.
+                            _librespot_kill_event.set()
+                            # F3: future.cancel() is a no-op on a worker blocked in a C-level
+                            # socket read. Nulling the singleton makes the next read raise
+                            # (closed socket) so the hung worker exits; the session rebuilds.
+                            global _librespot_session
+                            try:
+                                old = _librespot_session
+                                _librespot_session = None
+                                if old is not None and hasattr(old, "close"):
+                                    old.close()
+                            except Exception as _close_exc:  # noqa: BLE001
+                                logger.debug("librespot session close on timeout: %s", _close_exc)
+                            # Wait briefly for the killed worker to observe the kill and exit
+                            # before we record + clear, so it cannot race us into a double row.
+                            try:
+                                future.result(timeout=_LIBRESPOT_KILL_GRACE_S)
+                            except Exception:  # noqa: BLE001 - grace timeout or worker error
+                                pass
+                            self._record_librespot_timeout(track_id)
+                            _librespot_kill_event.clear()
+                            success = False
+                        if success:
+                            downloaded += 1
+                        else:
+                            failed += 1
+                    except Exception as exc:
+                        logger.error("librespot sweep error for track %d: %s", track_id, exc, exc_info=True)
                         failed += 1
-                except Exception as exc:
-                    logger.error("librespot sweep error for track %d: %s", track_id, exc, exc_info=True)
-                    failed += 1
-                # F2: pace inter-track attempts. Upstream contributor (cvdub)
-                # confirms <5s between streams reliably triggers Spotify's
-                # per-account rate limit, after which the account is dead for
-                # 1-2 hours.  Override with LIBRESPOT_INTER_TRACK_SLEEP=0 for
-                # tests; default 10s in production.
-                _inter_sleep = float(os.environ.get("LIBRESPOT_INTER_TRACK_SLEEP", "10"))
-                if _inter_sleep > 0:
-                    time.sleep(_inter_sleep)
+                    last_attempt_completed_at = time.monotonic()
+                    if max_tracks and admitted >= max_tracks:
+                        break
+                if (
+                    len(pending) < limit
+                    or admitted >= max_tracks > 0
+                    or _shutting_down.is_set()
+                    or time.monotonic() - sweep_start >= max_seconds
+                    or (deadline is not None and time.monotonic() >= deadline)
+                ):
+                    break
+                last_id = page_last_id
 
         elapsed = time.monotonic() - sweep_start
         logger.info(
@@ -698,16 +874,22 @@ class DownloadOrchestrator:
         # ingestion timeline.
         from src.logging_context import track_context
         self._fail_tls.youtube_challenged = False
-        with track_context(track.id):
-            return self._download_track_inner(track, session, tiers_override)
+        try:
+            with track_context(track.id):
+                return self._download_track_inner(track, session, tiers_override)
+        finally:
+            heartbeat = getattr(_claim_heartbeat_local, "current", None)
+            if heartbeat is not None and heartbeat.track_id == track.id:
+                heartbeat.stop()
+                del _claim_heartbeat_local.current
 
     def _download_track_inner(self, track: Track, session: Session, tiers_override=None) -> bool:
         # Atomic claim (audit #12): convert from "set status; flush" (which
         # any two workers could both win) to a conditional UPDATE that only
         # succeeds if the row is STILL pending. If rowcount==0 another
         # worker beat us — return False so the caller skips it.
-        from sqlalchemy import update
         now = _utcnow()
+        owner = _claim_owner()
         result = session.execute(
             update(Track)
             .where(
@@ -720,7 +902,7 @@ class DownloadOrchestrator:
                 status=TrackStatus.DOWNLOADING.value,
                 claimed_at=now,
                 heartbeat_at=now,
-                claim_owner=_claim_owner(),
+                claim_owner=owner,
                 daemon_run_id=getattr(self, "_daemon_run_id", None),
             )
         )
@@ -734,6 +916,9 @@ class DownloadOrchestrator:
         session.commit()
         # Refresh the in-memory ORM object so subsequent reads see DOWNLOADING.
         session.refresh(track)
+        heartbeat = _DownloadClaimHeartbeat(track.id, owner)
+        _claim_heartbeat_local.current = heartbeat
+        heartbeat.start()
 
         # A tier override is a partial provider sweep (currently librespot).
         # Failure in that sweep is not a complete pipeline pass.
@@ -765,17 +950,27 @@ class DownloadOrchestrator:
                 continue
             try:
                 self._fail_tls.fail_reason = None
-                track.heartbeat_at = _utcnow()
-                session.commit()
+                if not _renew_download_claim(session, track.id, owner):
+                    logger.warning(
+                        "Track %d claim expired before %s; skipping stale worker",
+                        track.id, method_name,
+                    )
+                    return False
                 path = tier_fn(track)
                 if path:
+                    if not _renew_download_claim(session, track.id, owner):
+                        logger.warning(
+                            "Track %d claim was replaced during %s; discarding stale result",
+                            track.id, method_name,
+                        )
+                        return False
                     self._record_attempt(
                         session, track.id, method_name, error=None, success=True
                     )
                     download_method = self._resolve_method_label(method_name, path)
                     track.download_method = download_method
                     track.last_attempt_at = _utcnow()
-                    session.flush()
+                    session.commit()
 
                     # ── Tag the file (non-fatal: bad tags ≠ bad download) ──────
                     try:
@@ -801,7 +996,12 @@ class DownloadOrchestrator:
                         # transcode collides and writes "<name> (2).mp3".
                         prior_file_path = track.file_path
                         final_path = self._organiser.organise(
-                            path, track, session, replace_owned=bool(prior_file_path),
+                            path,
+                            track,
+                            session,
+                            replace_owned=bool(prior_file_path),
+                            preserve_claim=True,
+                            claim_owner=owner,
                         )
                         if prior_file_path and prior_file_path != final_path:
                             self._remove_superseded_file(session, track, prior_file_path)
@@ -827,6 +1027,14 @@ class DownloadOrchestrator:
                                 track.id, ly_exc,
                             )
 
+                        if not _lock_current_download_claim(session, track.id, owner):
+                            logger.warning(
+                                "Track %d claim was replaced during finalization; "
+                                "leaving the new owner's state untouched",
+                                track.id,
+                            )
+                            return False
+                        track.status = TrackStatus.DOWNLOADED.value
                         _clear_download_claim(track)
                         self._record_pipeline_pass(session, track, "success", None)
                         session.flush()
@@ -836,6 +1044,13 @@ class DownloadOrchestrator:
                         )
                         return True
                     except OrganiserError as org_exc:
+                        if not _lock_current_download_claim(session, track.id, owner):
+                            logger.warning(
+                                "Track %d claim was replaced after organizer failure; "
+                                "leaving the new owner's state untouched",
+                                track.id,
+                            )
+                            return False
                         logger.error(
                             "Organiser failed for track %d ('%s'): %s",
                             track.id, track.title, org_exc,
@@ -853,6 +1068,12 @@ class DownloadOrchestrator:
                         # thread records the authoritative rate_limited row; skip ours
                         # to avoid a double-record (Oracle review, Option B).
                         break
+                    if not _renew_download_claim(session, track.id, owner):
+                        logger.warning(
+                            "Track %d claim was replaced during %s; skipping stale failure",
+                            track.id, method_name,
+                        )
+                        return False
                     logger.info(
                         "Tier %s → no result for track %d ('%s'); trying next tier",
                         method_name, track.id, track.title,
@@ -869,6 +1090,12 @@ class DownloadOrchestrator:
                     track.attempt_count = (track.attempt_count or 0) + 1
                     track.last_attempt_at = _utcnow()
             except Exception as exc:
+                if not _renew_download_claim(session, track.id, owner):
+                    logger.warning(
+                        "Track %d claim was replaced during %s; skipping stale failure",
+                        track.id, method_name,
+                    )
+                    return False
                 failure_reason = te.CONTENT_MISS if self._is_content_error(exc) else classify_provider_failure(exc)
                 failure_reasons.append(failure_reason)
                 self._record_attempt(
@@ -887,11 +1114,24 @@ class DownloadOrchestrator:
         # A failed single-provider sweep (librespot) leaves the row available
         # for pooled providers without counting as a complete pipeline pass.
         if not full_tier_chain:
+            if not _lock_current_download_claim(session, track.id, owner):
+                logger.warning(
+                    "Track %d claim was replaced after librespot; skipping stale release",
+                    track.id,
+                )
+                return False
             track.status = TrackStatus.PENDING.value
             _clear_download_claim(track)
             session.flush()
             return False
 
+        if not _lock_current_download_claim(session, track.id, owner):
+            logger.warning(
+                "Track %d claim was replaced before pass completion; "
+                "leaving the new owner's state untouched",
+                track.id,
+            )
+            return False
         from src.core.tasks import auto_block_if_exhausted  # §W3 T14
 
         all_content_misses = bool(failure_reasons) and all(
@@ -1955,8 +2195,21 @@ class DownloadOrchestrator:
         since a systematic undercount on timeouts is worse than a rare overcount.
         """
         from src.db import get_session
+        owner = _active_claim_owner(track_id)
+        if owner is None:
+            logger.warning(
+                "Could not record librespot timeout for track %d: no active claim owner",
+                track_id,
+            )
+            return
         try:
             with get_session() as rec:
+                if not _lock_current_download_claim(rec, track_id, owner):
+                    logger.warning(
+                        "Could not record librespot timeout for track %d: claim owner changed",
+                        track_id,
+                    )
+                    return
                 self._record_attempt(
                     rec, track_id, "tier0_librespot",
                     error=te.RATE_LIMITED, success=False,
@@ -1968,9 +2221,10 @@ class DownloadOrchestrator:
                     if rt.status == TrackStatus.DOWNLOADING.value and rt.file_path is None:
                         rt.status = TrackStatus.PENDING.value
                         _clear_download_claim(rt)
-        except Exception as exc:  # noqa: BLE001 - recording must never break the sweep
-            logger.debug(
-                "could not record librespot timeout attempt for %d: %s", track_id, exc,
+        except Exception as exc:  # noqa: BLE001 - recording failure is surfaced to logs
+            logger.error(
+                "Could not record librespot timeout attempt for %d: %s",
+                track_id, exc, exc_info=True,
             )
 
     def _remove_superseded_file(self, session: Session, track: Track, old_path: str) -> None:
@@ -2071,6 +2325,7 @@ class DownloadOrchestrator:
             "no_warnings": True,
             "retries": 3,
             "fragment_retries": 3,
+            "socket_timeout": 30,
             "skip_unavailable_fragments": True,
             "noplaylist": True,
             # Add per-request sleep at the yt-dlp level (on top of our throttle).

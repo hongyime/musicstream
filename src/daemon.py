@@ -29,7 +29,8 @@ from src.rate_limiter import get_adaptive_provider_limiter
 from src.ws.manager import manager
 from src.core.config import (
     LOG_DIR, TIMEZONE, SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET,
-    SPOTIFY_TOKEN_CACHE, DAEMON_API_TOKEN, ORPHAN_INVENTORY_INTERVAL_DAYS, MEDIA_DIR,
+    SPOTIFY_TOKEN_CACHE, SPOTIFY_HTTP_TIMEOUT_SECONDS, DAEMON_API_TOKEN,
+    ORPHAN_INVENTORY_INTERVAL_DAYS, MEDIA_DIR,
 )
 import src.core.tasks as tasks
 
@@ -481,12 +482,12 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
     if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
         return
     if not DAEMON_API_TOKEN:
-        # Fail closed — refuse to mutate state without an operator-set token.
+        # Fail closed when no operator token is configured.
         raise HTTPException(
             status_code=503,
             detail=(
                 "DAEMON_API_TOKEN is not configured on the server. "
-                "Set it in the daemon environment to enable mutating endpoints."
+                "Set it in the daemon environment to enable protected API routes."
             ),
         )
     if not authorization:
@@ -498,6 +499,31 @@ def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
     presented = parts[1].strip()
     if not _secrets.compare_digest(presented, DAEMON_API_TOKEN):
         raise HTTPException(status_code=403, detail="Invalid token")
+
+
+def _websocket_has_valid_token(websocket: WebSocket) -> bool:
+    if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
+        return True
+    if not DAEMON_API_TOKEN:
+        return False
+
+    import base64
+    import binascii
+
+    for protocol in websocket.scope.get("subprotocols", []):
+        if not protocol.startswith("bearer."):
+            continue
+        encoded = protocol.removeprefix("bearer.")
+        encoded += "=" * (-len(encoded) % 4)
+        try:
+            presented = base64.b64decode(
+                encoded, altchars=b"-_", validate=True,
+            ).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+        if _secrets.compare_digest(presented, DAEMON_API_TOKEN):
+            return True
+    return False
 
 
 def _utc_iso() -> str:
@@ -884,6 +910,10 @@ def _tracemalloc_dump() -> None:
         _tracemalloc_dump_lock.release()
 
 
+def _monitor_download_progress() -> None:
+    tasks.monitor_download_progress(daemon_uptime_seconds=time.time() - _start_time)
+
+
 def _register_scheduler_jobs():
     # The default in-memory job store does not replay ticks missed while the
     # process is stopped. misfire_grace_time=3600 only covers delayed execution
@@ -897,6 +927,14 @@ def _register_scheduler_jobs():
     # allowing the yt-dlp batch to process volume between librespot sweeps.
     scheduler.add_job(tasks.full_download_pipeline, "cron", hour="*/4", id="download_pipeline", replace_existing=True, misfire_grace_time=GRACE)
     scheduler.add_job(tasks.requeue_stale_downloads, "interval", minutes=15, id="stale_download_requeue", replace_existing=True, misfire_grace_time=GRACE)
+    scheduler.add_job(
+        _monitor_download_progress,
+        "interval",
+        minutes=15,
+        id="download_progress_monitor",
+        replace_existing=True,
+        misfire_grace_time=GRACE,
+    )
     scheduler.add_job(tasks.cleanup_stale_temp_files, "interval", minutes=15, id="temp_file_cleanup", replace_existing=True, misfire_grace_time=GRACE)
     scheduler.add_job(tasks.listenbrainz_discovery, "cron", hour=4, id="lb_discovery", replace_existing=True, misfire_grace_time=GRACE)
     scheduler.add_job(tasks.full_integrity_check, "cron", day_of_week="wed,sun", hour=5, id="integrity_check", replace_existing=True, misfire_grace_time=GRACE)
@@ -1003,7 +1041,7 @@ def health():
     return payload
 
 
-@app.get("/health/deep", include_in_schema=False)
+@app.get("/health/deep", include_in_schema=False, dependencies=[Depends(require_auth)])
 async def health_deep():
     """P1-6: deep liveness probe for external monitoring (NOT Docker's healthcheck).
 
@@ -1019,7 +1057,7 @@ async def health_deep():
     return payload
 
 
-@app.get("/api/musicstream/health/timeline")
+@app.get("/api/musicstream/health/timeline", dependencies=[Depends(require_auth)])
 async def health_timeline(limit: int = 50):
     try:
         limit = min(max(limit, 1), 500)
@@ -1028,7 +1066,11 @@ async def health_timeline(limit: int = 50):
         return ApiResponse(error=str(e))
 
 
-@app.get("/api/musicstream/stats", response_model=ApiResponse[TrackStats])
+@app.get(
+    "/api/musicstream/stats",
+    response_model=ApiResponse[TrackStats],
+    dependencies=[Depends(require_auth)],
+)
 def get_stats():
     from src.db import get_session
     from src.models import Track
@@ -1060,7 +1102,7 @@ def get_stats():
     except Exception as e:
         return ApiResponse(error=str(e))
 
-@app.get("/api/musicstream/burn-rate")
+@app.get("/api/musicstream/burn-rate", dependencies=[Depends(require_auth)])
 def get_burn_rate():
     """P2-7: download throughput + ETA. Surfaces downloads/hr (from successful
     attempts) and projected completion for the pending backlog so the operator
@@ -1102,7 +1144,7 @@ def get_burn_rate():
     except Exception as e:
         return ApiResponse(error=str(e))
 
-@app.get("/api/musicstream/tracks")
+@app.get("/api/musicstream/tracks", dependencies=[Depends(require_auth)])
 def get_tracks(status: str = "pending", limit: int = 100):
     from src.db import get_session
     from src.models import Track
@@ -1128,7 +1170,7 @@ def get_tracks(status: str = "pending", limit: int = 100):
     except Exception as e:
         return ApiResponse(error=str(e))
 
-@app.get("/api/musicstream/metrics")
+@app.get("/api/musicstream/metrics", dependencies=[Depends(require_auth)])
 def get_metrics():
     from src.db import get_session
     from src.models import DownloadAttempt, DownloadAttemptAggregate
@@ -1224,7 +1266,7 @@ def _artwork_report_data() -> dict[str, Any]:
         "summary": {"artwork_health": "healthy" if not missing_total else "degraded"},
     }
 
-@app.get("/api/artwork-report")
+@app.get("/api/artwork-report", dependencies=[Depends(require_auth)])
 async def artwork_report():
     return await asyncio.to_thread(_artwork_report_data)
 
@@ -1246,14 +1288,14 @@ async def trigger_sync():
     return ApiResponse(data={**job, "queued": True, "status_url": f"/api/musicstream/jobs/{job['job_id']}"})
 
 
-@app.get("/api/musicstream/jobs")
+@app.get("/api/musicstream/jobs", dependencies=[Depends(require_auth)])
 async def list_musicstream_jobs(limit: int = 20):
     limit = max(1, min(limit, 100))
     jobs = sorted(_manual_jobs.values(), key=lambda r: r.get("queued_at") or "", reverse=True)
     return ApiResponse(data={"items": [_job_view(job) for job in jobs[:limit]]})
 
 
-@app.get("/api/musicstream/jobs/{job_id}")
+@app.get("/api/musicstream/jobs/{job_id}", dependencies=[Depends(require_auth)])
 async def get_musicstream_job(job_id: str):
     job = _manual_jobs.get(job_id)
     if job is None:
@@ -1393,7 +1435,7 @@ def discover_weekly_endpoint():
         logger.error("discover-weekly failed: %s", e, exc_info=True)
         return ApiResponse(error=str(e))
 
-@app.get("/api/musicstream/library")
+@app.get("/api/musicstream/library", dependencies=[Depends(require_auth)])
 def library(
     q: str | None = None,
     artist: str | None = None,
@@ -1490,6 +1532,7 @@ def _get_auth_manager(*, fresh: bool = False):
                 scope=_SCOPES,
                 cache_handler=CacheFileHandler(cache_path=SPOTIFY_TOKEN_CACHE),
                 open_browser=False,
+                requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
             )
         else:
             _active_auth_manager = SpotifyPKCE(
@@ -1498,6 +1541,7 @@ def _get_auth_manager(*, fresh: bool = False):
                 scope=_SCOPES,
                 cache_handler=CacheFileHandler(cache_path=SPOTIFY_TOKEN_CACHE),
                 open_browser=False,
+                requests_timeout=SPOTIFY_HTTP_TIMEOUT_SECONDS,
             )
     return _active_auth_manager
 
@@ -1580,7 +1624,7 @@ async def spotify_callback(code: Optional[str] = None, error: Optional[str] = No
         msg = f"{type(exc).__name__}: {exc}"[:200]
         return RedirectResponse("/?error=" + _up.quote(msg))
 
-@app.get("/api/musicstream/auth/status")
+@app.get("/api/musicstream/auth/status", dependencies=[Depends(require_auth)])
 async def get_auth_status(request: Request):
     global _active_auth_manager
 
@@ -1625,7 +1669,10 @@ async def get_auth_status(request: Request):
 
 @app.websocket("/ws/health")
 async def websocket_endpoint(websocket: WebSocket):
-    await manager.connect(websocket)
+    if not _websocket_has_valid_token(websocket):
+        await websocket.close(code=4401)
+        return
+    await manager.connect(websocket, subprotocol="musicstream.v1")
     try:
         while True:
             await websocket.receive_text()

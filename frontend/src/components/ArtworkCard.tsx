@@ -27,6 +27,27 @@ export const ArtworkCard: React.FC = () => {
     }
   });
 
+  const downloadReport = async () => {
+    try {
+      const data = await musicstreamService.getArtworkReport();
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'artwork-report.json';
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (error) {
+      show(
+        `Failed to download artwork report: ${
+          error instanceof Error ? error.message : 'Unknown error'
+        }`,
+        'error',
+      );
+    }
+  };
+
   return (
     <div className="card p-4 space-y-4 h-full flex flex-col justify-between">
       <div>
@@ -78,15 +99,14 @@ export const ArtworkCard: React.FC = () => {
       <InlineToast toast={toast} />
 
       <div className="pt-4 border-t border-white/10 flex items-center justify-between mt-auto">
-        <a 
-          href="/api/artwork-report" 
-          target="_blank" 
-          rel="noopener noreferrer"
+        <button
+          type="button"
+          onClick={downloadReport}
           className="text-xs text-info hover:underline flex items-center"
         >
           <ExternalLink size={12} className="mr-1" />
           Raw Report
-        </a>
+        </button>
         <Button 
           variant="ghost" 
           size="sm" 

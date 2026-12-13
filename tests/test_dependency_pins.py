@@ -41,6 +41,20 @@ def test_daemon_image_installs_nodeps_and_uses_pure_python_protobuf() -> None:
     assert "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python" in dockerfile
 
 
+def test_daemon_image_respects_the_pinned_ytdlp_version() -> None:
+    dockerfile = (ROOT / "Dockerfile.daemon").read_text()
+    pins = _pins(ROOT / "requirements.txt")
+    assert pins.get("yt-dlp") == "2026.11.23"
+    assert "pip install --no-cache-dir --upgrade yt-dlp" not in dockerfile
+
+
+def test_publish_workflow_verifies_ytdlp_pin_in_built_production_image() -> None:
+    workflow = (ROOT / ".github/workflows/docker-publish.yml").read_text()
+    assert "Verify pinned yt-dlp version in production image" in workflow
+    assert 'importlib.metadata.version("yt-dlp")' in workflow
+    assert 're.match(r"^yt-dlp(?:\\[[^]]+\\])?==([^;\\s#]+)", line)' in workflow
+
+
 def test_ci_audits_the_installed_environment_and_tests_with_librespot() -> None:
     # `pip-audit -r` would resolve librespot's declared protobuf==3.20.1 pin;
     # audit what is actually installed instead.

@@ -34,6 +34,7 @@
     'retries': 3,
     'skip_unavailable_fragments': True,
     'sleep_interval_requests': 1,
+    'socket_timeout': 30,
   })
 # ---
 # name: test_m3u_export_snapshot

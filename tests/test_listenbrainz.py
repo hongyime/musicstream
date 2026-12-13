@@ -90,6 +90,7 @@ class TestFetchRecommendations:
         assert "testuser" in url
         assert params["count"] == 100
         assert params["artist_type"] == "top"
+        assert call_args[1]["timeout"] == 30
 
     def test_parses_mbids_payload(self):
         d = _make_discovery()

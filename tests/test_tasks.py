@@ -111,6 +111,32 @@ class TestResetFailedTracks:
 
 
 class TestResetOrphanedDownloads:
+    def test_heartbeat_renewal_prevents_reclaim(self, session):
+        from src.ingestion.downloader import _renew_download_claim
+
+        stale = _track(session, "spotify:track:renewed", "downloading", attempt_count=1)
+        stale.claim_owner = "worker:renewed"
+        stale.heartbeat_at = datetime.now(timezone.utc) - timedelta(minutes=45)
+        session.flush()
+
+        assert _renew_download_claim(session, stale.id, "worker:renewed")
+
+        session.expire_all()
+        refreshed = session.get(Track, stale.id)
+        heartbeat = refreshed.heartbeat_at
+        if heartbeat.tzinfo is None:
+            heartbeat = heartbeat.replace(tzinfo=timezone.utc)
+        assert heartbeat > datetime.now(timezone.utc) - timedelta(minutes=1)
+
+        @contextmanager
+        def fake_get_session():
+            yield session
+
+        with patch("src.db.get_session", fake_get_session):
+            assert reset_orphaned_downloads(
+                all_rows=False, stale_after_minutes=30,
+            ) == 0
+
     def test_resets_stale_heartbeat_and_clears_claim(self, session):
         now = datetime.now(timezone.utc)
         stale = _track(session, "spotify:track:orphan1", "downloading", attempt_count=1)
@@ -254,8 +280,27 @@ class TestDownloadLiveness:
             )
 
         assert info["pending"] == 1
+        assert info["eligible_pending"] == 1
         assert info["progress_fresh"] is False
         assert info["last_success_age_seconds"] >= 6 * 3600
+
+    def test_defers_stale_progress_when_pending_rows_are_not_eligible(self, session):
+        blocked = _track(session, "spotify:track:blocked-live", "pending", attempt_count=1)
+        blocked.blocked = True
+        delayed = _track(session, "spotify:track:delayed-live", "pending", attempt_count=1)
+        delayed.next_retry_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        session.flush()
+
+        with self._bind_session(session), patch.object(tasks, "DISABLE_DOWNLOADS", False):
+            info = tasks.get_download_liveness(
+                max_stale_hours=6,
+                startup_grace_seconds=60,
+                daemon_uptime_seconds=120,
+            )
+
+        assert info["pending"] == 2
+        assert info["eligible_pending"] == 0
+        assert info["progress_fresh"] is True
 
     def test_ok_during_startup_grace(self, session):
         _track(session, "spotify:track:live3", "pending", attempt_count=0)

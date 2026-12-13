@@ -8,6 +8,7 @@ param(
     [int]$DockerWaitSeconds = 300,
     [int]$HealthWaitSeconds = 180,
     [int]$RestartCooldownMinutes = 20,
+    [int]$ProgressStaleChecksRequired = 2,
     [int]$LoopIntervalSeconds = 300,
     [int]$RepeatMinutes = 5
 )
@@ -22,6 +23,7 @@ $Script:StatePath = Join-Path $Script:LogDir "self_heal_state.json"
 $Script:LastPath = Join-Path $Script:LogDir "self_heal_last.json"
 $Script:TaskName = "SelfHeal"
 $Script:TaskPath = "\Musicstream\"
+$Script:ProgressStaleChecksRequired = [Math]::Max(2, $ProgressStaleChecksRequired)
 
 $Script:Services = @(
     @{ Name = "postgres"; Container = "musicstream-postgres" },
@@ -309,9 +311,55 @@ function Get-DeepHealthSnapshot {
     $uri = "http://127.0.0.1:9079/health/deep"
     $statusCode = 0
     $content = ""
+    $inspection = Invoke-Docker -Arguments @(
+        "inspect",
+        "--format",
+        "{{range .Config.Env}}{{println .}}{{end}}",
+        "musicstream-daemon"
+    ) -NoThrow
+    if ($inspection.ExitCode -ne 0) {
+        Write-Log "warn" "Could not read daemon auth configuration for deep health."
+        return [pscustomobject]@{
+            reachable = $true
+            status_code = 0
+            status = "auth_unavailable"
+            db = $null
+            scheduler_running = $null
+            last_run_started_at = $null
+            last_run_age_seconds = $null
+            last_run_fresh = $null
+            download_liveness = $null
+            error = "daemon auth configuration unavailable"
+        }
+    }
+
+    $token = $null
+    foreach ($line in ($inspection.Output -split "`r?`n")) {
+        if ($line.StartsWith("DAEMON_API_TOKEN=")) {
+            $token = $line.Substring("DAEMON_API_TOKEN=".Length)
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($token)) {
+        Write-Log "warn" "DAEMON_API_TOKEN is unavailable; deep health was not queried."
+        return [pscustomobject]@{
+            reachable = $true
+            status_code = 0
+            status = "auth_unavailable"
+            db = $null
+            scheduler_running = $null
+            last_run_started_at = $null
+            last_run_age_seconds = $null
+            last_run_fresh = $null
+            download_liveness = $null
+            error = "daemon auth token unavailable"
+        }
+    }
 
     try {
-        $response = Invoke-WebRequest -Uri $uri -TimeoutSec 10 -UseBasicParsing
+        $response = Invoke-WebRequest -Uri $uri -Headers @{
+            Authorization = "Bearer $token"
+        } -TimeoutSec 10 -UseBasicParsing
         $statusCode = [int]$response.StatusCode
         $content = [string]$response.Content
     } catch {
@@ -330,6 +378,7 @@ function Get-DeepHealthSnapshot {
                 last_run_started_at = $null
                 last_run_age_seconds = $null
                 last_run_fresh = $null
+                download_liveness = $null
                 error = $_.Exception.Message
             }
         }
@@ -369,6 +418,7 @@ function Get-DeepHealthSnapshot {
             last_run_started_at = $null
             last_run_age_seconds = $null
             last_run_fresh = $null
+            download_liveness = $null
             error = "unparseable deep health response"
         }
     }
@@ -388,6 +438,7 @@ function Get-DeepHealthSnapshot {
         last_run_started_at = Get-JsonPropertyValue -Object $payload -Name "last_run_started_at"
         last_run_age_seconds = $age
         last_run_fresh = Convert-ToNullableBool (Get-JsonPropertyValue -Object $payload -Name "last_run_fresh")
+        download_liveness = Get-JsonPropertyValue -Object $payload -Name "download_liveness"
         error = ""
     }
 }
@@ -489,14 +540,49 @@ FROM counts, attempts;
 }
 
 function Repair-StaleDownloads {
-    param([Parameter(Mandatory = $true)]$Snapshot)
+    param(
+        [Parameter(Mandatory = $true)]$Snapshot,
+        $DeepHealth
+    )
 
     Write-Log "info" ("Progress: total={0} downloaded={1} pending={2} downloading={3} stale_downloading={4} success_1h={5} success_24h={6}" -f `
         $Snapshot.total, $Snapshot.downloaded, $Snapshot.pending, $Snapshot.downloading, $Snapshot.stale_downloading, $Snapshot.success_1h, $Snapshot.success_24h)
 
-    if ($Snapshot.stale_downloading -gt 0) {
-        Restart-ContainerWithCooldown -Container "musicstream-daemon" -Reason "stale-downloads"
+    $liveness = Get-JsonPropertyValue -Object $DeepHealth -Name "download_liveness"
+    $disabled = Convert-ToNullableBool (Get-JsonPropertyValue -Object $liveness -Name "downloads_disabled")
+    $eligiblePending = Get-JsonPropertyValue -Object $liveness -Name "eligible_pending"
+    $pastStartupGrace = Convert-ToNullableBool (Get-JsonPropertyValue -Object $liveness -Name "past_startup_grace")
+    $progressFresh = Convert-ToNullableBool (Get-JsonPropertyValue -Object $liveness -Name "progress_fresh")
+    $eligible = $null -ne $liveness -and $disabled -eq $false -and
+        $null -ne $eligiblePending -and [int]$eligiblePending -gt 0 -and $pastStartupGrace -eq $true
+
+    $state = Read-State
+    if (-not $eligible -or $progressFresh -ne $false) {
+        if ($state.ContainsKey("download_progress_stale_checks")) {
+            $state.Remove("download_progress_stale_checks")
+            Write-State -State $state
+        }
+        return
     }
+
+    $checks = 0
+    if ($state.ContainsKey("download_progress_stale_checks")) {
+        [void][int]::TryParse($state["download_progress_stale_checks"], [ref]$checks)
+    }
+    $checks += 1
+    $state["download_progress_stale_checks"] = [string]$checks
+    Write-State -State $state
+    if ($checks -lt $Script:ProgressStaleChecksRequired) {
+        Write-Log "warn" ("Download progress is stale ({0}/{1} consecutive checks); waiting before daemon recovery." -f `
+            $checks, $Script:ProgressStaleChecksRequired)
+        return
+    }
+
+    Write-Log "warn" "Eligible download queue has sustained stale progress; restarting only musicstream-daemon."
+    Restart-ContainerWithCooldown -Container "musicstream-daemon" -Reason "stalled-download-progress"
+    $state = Read-State
+    $state["download_progress_stale_checks"] = "0"
+    Write-State -State $state
 }
 
 function Repair-DaemonDeepHealth {
@@ -506,29 +592,28 @@ function Repair-DaemonDeepHealth {
         return
     }
 
-    $reasons = @()
     if (-not $DeepHealth.reachable) {
-        $reasons += "deep-health-unreachable"
-    } else {
-        if ($DeepHealth.scheduler_running -eq $false) {
-            $reasons += "scheduler-not-running"
-        }
-        if ($DeepHealth.last_run_fresh -eq $false) {
-            $reasons += "last-run-stale"
-        }
+        Write-Log "warn" "Deep health is temporarily unreachable; deferring automatic restart."
+        return
+    }
+
+    $reasons = @()
+    if ($DeepHealth.scheduler_running -eq $false) {
+        $reasons += "scheduler-not-running"
     }
 
     if ($reasons.Count -eq 0) {
         if ($DeepHealth.status -eq "ok") {
             Write-Log "info" "Deep health: scheduler running and latest daemon run is fresh."
         } else {
-            Write-Log "warn" ("Deep health degraded without daemon-restart signal: status={0} db={1}" -f $DeepHealth.status, $DeepHealth.db)
+            Write-Log "warn" ("Deep health degraded without restart signal: status={0} db={1} last_run_fresh={2}" -f `
+                $DeepHealth.status, $DeepHealth.db, $DeepHealth.last_run_fresh)
         }
         return
     }
 
-    Write-Log "warn" ("Deep health degraded: status={0} scheduler_running={1} last_run_fresh={2} last_run_age_seconds={3}; repair={4}" -f `
-        $DeepHealth.status, $DeepHealth.scheduler_running, $DeepHealth.last_run_fresh, $DeepHealth.last_run_age_seconds, ($reasons -join "+"))
+    Write-Log "warn" ("Deep health degraded: status={0} scheduler_running={1}; repair={2}" -f `
+        $DeepHealth.status, $DeepHealth.scheduler_running, ($reasons -join "+"))
     Restart-ContainerWithCooldown -Container "musicstream-daemon" -Reason ($reasons -join "+")
 }
 
@@ -564,7 +649,7 @@ function Invoke-SelfHeal {
         Repair-DaemonDeepHealth -DeepHealth $deepHealth
         $snapshot = Get-ProgressSnapshot
         if ($null -ne $snapshot) {
-            Repair-StaleDownloads -Snapshot $snapshot
+            Repair-StaleDownloads -Snapshot $snapshot -DeepHealth $deepHealth
         }
         $status = "degraded"
         if ($healthy -and $null -ne $deepHealth -and $deepHealth.status -eq "ok") {

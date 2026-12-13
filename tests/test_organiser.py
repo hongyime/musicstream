@@ -262,6 +262,94 @@ class TestOrganiseUpgradeAndAdoption:
         assert session.get(DownloadIntent, track.id) is None
         assert not list(Path(destination).parent.glob("*.orphan-*"))
 
+    def test_organise_can_preserve_active_download_claim(self, session, tmp_path):
+        now = datetime.now(timezone.utc)
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(
+            session,
+            "spotify:track:b2_preserve_claim",
+            status=TrackStatus.DOWNLOADING.value,
+            claimed_at=now,
+            heartbeat_at=now,
+            claim_owner="worker:active",
+            daemon_run_id=41,
+        )
+        temp = tmp_path / "claimed.mp3"
+        temp.write_bytes(b"downloaded audio")
+
+        org.organise(
+            str(temp), track, session, preserve_claim=True,
+            claim_owner="worker:active",
+        )
+
+        assert track.status == TrackStatus.DOWNLOADING.value
+        assert track.claimed_at == now
+        assert track.heartbeat_at == now
+        assert track.claim_owner == "worker:active"
+        assert track.daemon_run_id == 41
+
+    def test_organise_refuses_stale_claim_before_moving_file(self, session, tmp_path):
+        from src.exceptions import OrganiserError
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(
+            session,
+            "spotify:track:stale_organise_claim",
+            status=TrackStatus.DOWNLOADING.value,
+            claim_owner="worker:new",
+        )
+        temp = tmp_path / "stale.mp3"
+        temp.write_bytes(b"stale worker bytes")
+        destination = org._build_path(track, ".mp3")
+
+        with pytest.raises(OrganiserError, match="claim"):
+            org.organise(
+                str(temp),
+                track,
+                session,
+                preserve_claim=True,
+                claim_owner="worker:old",
+            )
+
+        assert temp.exists()
+        assert not Path(destination).exists()
+        assert track.claim_owner == "worker:new"
+        assert track.file_path is None
+
+    def test_organise_refuses_stale_claim_before_replacing_owned_file(
+        self, session, tmp_path,
+    ):
+        from src.exceptions import OrganiserError
+
+        org = FileOrganiser(str(tmp_path / "media"))
+        track = self._track(
+            session,
+            "spotify:track:stale_replace_claim",
+            status=TrackStatus.DOWNLOADING.value,
+            claim_owner="worker:new",
+        )
+        destination = org._build_path(track, ".mp3")
+        os.makedirs(os.path.dirname(destination))
+        Path(destination).write_bytes(b"current file")
+        track.file_path = destination
+        track.file_sha256 = hashlib.sha256(b"current file").hexdigest()
+        temp = tmp_path / "stale-upgrade.mp3"
+        temp.write_bytes(b"stale replacement bytes")
+
+        with pytest.raises(OrganiserError, match="claim"):
+            org.organise(
+                str(temp),
+                track,
+                session,
+                replace_owned=True,
+                preserve_claim=True,
+                claim_owner="worker:old",
+            )
+
+        assert Path(destination).read_bytes() == b"current file"
+        assert temp.exists()
+        assert track.claim_owner == "worker:new"
+
     def test_organise_replace_owned_identical_bytes_reuses_existing(self, session, tmp_path):
         org = FileOrganiser(str(tmp_path / "media"))
         track = self._track(session, "spotify:track:b2_same_bytes")

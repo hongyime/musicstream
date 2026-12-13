@@ -86,10 +86,7 @@ ENV PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 RUN sed '/^# Dev tools/,$d' requirements.txt > /tmp/runtime-requirements.txt \
     && pip install --no-cache-dir -r /tmp/runtime-requirements.txt \
     && pip install --no-cache-dir --no-deps -r requirements-nodeps.txt \
-    && pip install --no-cache-dir yt-dlp-ejs==0.8.0 \
-    # yt-dlp breaks against YouTube changes every few weeks — always build
-    # with the freshest release, not whatever requirements.txt pinned.
-    && pip install --no-cache-dir --upgrade yt-dlp
+    && pip install --no-cache-dir yt-dlp-ejs==0.8.0
 
 FROM dependencies AS dev
 RUN sed -n '/^# Dev tools/,$p' requirements.txt > /tmp/dev-requirements.txt \

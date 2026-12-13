@@ -368,6 +368,24 @@
       '/api/artwork-report': dict({
         'get': dict({
           'operationId': 'artwork_report_api_artwork_report_get',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
           'responses': dict({
             '200': dict({
               'content': dict({
@@ -378,6 +396,16 @@
               }),
               'description': 'Successful Response',
             }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
           }),
           'summary': 'Artwork Report',
         }),
@@ -385,6 +413,24 @@
       '/api/musicstream/auth/status': dict({
         'get': dict({
           'operationId': 'get_auth_status_api_musicstream_auth_status_get',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
           'responses': dict({
             '200': dict({
               'content': dict({
@@ -394,6 +440,16 @@
                 }),
               }),
               'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
             }),
           }),
           'summary': 'Get Auth Status',
@@ -453,6 +509,24 @@
             binding constraint (informs the deferred multi-worker question).
           ''',
           'operationId': 'get_burn_rate_api_musicstream_burn_rate_get',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
           'responses': dict({
             '200': dict({
               'content': dict({
@@ -462,6 +536,16 @@
                 }),
               }),
               'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
             }),
           }),
           'summary': 'Get Burn Rate',
@@ -621,6 +705,22 @@
                 'type': 'integer',
               }),
             }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -705,6 +805,22 @@
                 'type': 'integer',
               }),
             }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -741,6 +857,22 @@
               'schema': dict({
                 'title': 'Job Id',
                 'type': 'string',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
               }),
             }),
           ]),
@@ -873,6 +1005,22 @@
                 'type': 'integer',
               }),
             }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -957,6 +1105,24 @@
       '/api/musicstream/metrics': dict({
         'get': dict({
           'operationId': 'get_metrics_api_musicstream_metrics_get',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
           'responses': dict({
             '200': dict({
               'content': dict({
@@ -966,6 +1132,16 @@
                 }),
               }),
               'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
             }),
           }),
           'summary': 'Get Metrics',
@@ -1081,6 +1257,24 @@
       '/api/musicstream/stats': dict({
         'get': dict({
           'operationId': 'get_stats_api_musicstream_stats_get',
+          'parameters': list([
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
+              }),
+            }),
+          ]),
           'responses': dict({
             '200': dict({
               'content': dict({
@@ -1091,6 +1285,16 @@
                 }),
               }),
               'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
             }),
           }),
           'summary': 'Get Stats',
@@ -1163,6 +1367,22 @@
                 'default': 100,
                 'title': 'Limit',
                 'type': 'integer',
+              }),
+            }),
+            dict({
+              'in': 'header',
+              'name': 'authorization',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Authorization',
               }),
             }),
           ]),

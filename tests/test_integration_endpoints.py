@@ -108,7 +108,7 @@ async def test_artwork_report_uses_live_track_metadata(api_client: AsyncClient) 
             Track(spotify_uri="spotify:track:art-one", spotify_id="art-one", title="One", artist="Artist", album="Album", cover_art_url="https://example.test/cover.jpg"),
             Track(spotify_uri="spotify:track:art-two", spotify_id="art-two", title="Two", artist="Artist", album="Album"),
         ])
-    response = await api_client.get("/api/artwork-report")
+    response = await api_client.get("/api/artwork-report", headers=get_headers())
     report = response.json()
     assert report["database"] == {
         "total_tracks": 2, "with_cover_art": 1, "missing_cover_art": 1, "coverage_percentage": 50.0,
@@ -192,7 +192,7 @@ async def test_integrity_and_backup_are_tracked_jobs(
         response = await api_client.post(route, headers=get_headers())
         payload = response.json()["data"]
         assert payload["status_url"].endswith(payload["job_id"])
-    jobs = await api_client.get("/api/musicstream/jobs")
+    jobs = await api_client.get("/api/musicstream/jobs", headers=get_headers())
     assert {job["kind"] for job in jobs.json()["data"]["items"]} >= {"integrity", "backup"}
 
 
@@ -235,9 +235,48 @@ async def test_refresh_artwork_rejects_invalid_input(
     "/api/musicstream/health/timeline?limit=500000",
     "/api/musicstream/tracks?limit=500000",
 ])
-async def test_public_list_limits_are_capped(api_client: AsyncClient, route: str) -> None:
-    response = await api_client.get(route)
+async def test_authenticated_list_limits_are_capped(api_client: AsyncClient, route: str) -> None:
+    response = await api_client.get(route, headers=get_headers())
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("route", [
+    "/health/deep",
+    "/api/musicstream/health/timeline",
+    "/api/musicstream/stats",
+    "/api/musicstream/burn-rate",
+    "/api/musicstream/tracks",
+    "/api/musicstream/metrics",
+    "/api/musicstream/jobs",
+    "/api/musicstream/jobs/unknown",
+    "/api/musicstream/library",
+    "/api/musicstream/auth/status",
+    "/api/artwork-report",
+])
+async def test_data_routes_require_auth(
+    api_client: AsyncClient, route: str,
+) -> None:
+    response = await api_client.get(route)
+    assert response.status_code == 401
+
+
+async def test_deep_health_allows_valid_bearer_token(
+    api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import daemon
+
+    monkeypatch.setattr(
+        daemon, "_build_deep_health_payload", lambda: {"status": "ok", "reasons": []},
+    )
+    response = await api_client.get("/health/deep", headers=get_headers())
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "reasons": []}
+
+
+async def test_daemon_port_is_loopback_bound_by_default() -> None:
+    compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+    assert '"127.0.0.1:9079:9079"' in compose.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -318,7 +357,7 @@ async def test_stats_counts_mixed_statuses_in_one_query(
     query_observer = Mock()
     event.listen(db._engine, "before_cursor_execute", query_observer)
     try:
-        response = await api_client.get("/api/musicstream/stats")
+        response = await api_client.get("/api/musicstream/stats", headers=get_headers())
     finally:
         event.remove(db._engine, "before_cursor_execute", query_observer)
 
@@ -331,7 +370,7 @@ async def test_stats_counts_mixed_statuses_in_one_query(
 
 
 async def test_stats_handles_empty_library(api_client: AsyncClient) -> None:
-    response = await api_client.get("/api/musicstream/stats")
+    response = await api_client.get("/api/musicstream/stats", headers=get_headers())
     assert response.status_code == 200
     assert response.json()["data"] == {
         "total_tracks": 0, "downloaded": 0, "pending": 0,
@@ -359,7 +398,7 @@ async def test_metrics_include_retained_attempt_aggregates(api_client: AsyncClie
             ),
         ])
 
-    response = await api_client.get("/api/musicstream/metrics")
+    response = await api_client.get("/api/musicstream/metrics", headers=get_headers())
     assert response.status_code == 200
     row = next(
         item for item in response.json()["data"]

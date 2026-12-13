@@ -30,6 +30,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.exceptions import OrganiserError
@@ -93,6 +94,8 @@ class FileOrganiser:
         session: Session,
         *,
         replace_owned: bool = False,
+        preserve_claim: bool = False,
+        claim_owner: Optional[str] = None,
     ) -> str:
         """
         Move *temp_path* into the organised directory structure.
@@ -124,6 +127,9 @@ class FileOrganiser:
         OrganiserError
             If the move fails or the DB update cannot be completed.
         """
+        if preserve_claim and not claim_owner:
+            raise OrganiserError("Cannot organize a claimed download without its owner token")
+
         ext = Path(temp_path).suffix.lower()  # e.g. ".flac" or ".mp3"
         fmt = ext.lstrip(".")                  # "flac" or "mp3"
 
@@ -136,12 +142,18 @@ class FileOrganiser:
                 if temp_sha != existing_sha:
                     return self._replace_owned_file(
                         temp_path, final_path, track, session, temp_sha, fmt,
+                        preserve_claim=preserve_claim,
+                        claim_owner=claim_owner,
                     )
             elif not track.file_sha256 or existing_sha != track.file_sha256:
                 raise OrganiserError(
                     f"Track {track.id} owns {final_path!r}, but its checksum does not match"
                 )
-            return self._finalize_in_place(session, track, final_path, existing_sha, fmt)
+            return self._finalize_in_place(
+                session, track, final_path, existing_sha, fmt,
+                preserve_claim=preserve_claim,
+                claim_owner=claim_owner,
+            )
 
         if (
             not replace_owned
@@ -155,12 +167,18 @@ class FileOrganiser:
             )
             return self._finalize_in_place(
                 session, track, final_path, self._compute_sha256(final_path), fmt,
+                preserve_claim=preserve_claim,
+                claim_owner=claim_owner,
             )
 
         sha256 = self._compute_sha256(temp_path)
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
         session.merge(DownloadIntent(track_id=track.id, staged_path=temp_path,
                                      target_path=final_path, expected_sha256=sha256, format=fmt))
         session.commit()
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
 
         # Create parent directories
         try:
@@ -221,7 +239,11 @@ class FileOrganiser:
             if self._compute_sha256(final_path) != sha256:
                 raise OrganiserError(f"Checksum changed while moving {temp_path!r}")
             size = os.path.getsize(final_path)
-            self._update_db(session, track, final_path, sha256, size, fmt)
+            self._update_db(
+                session, track, final_path, sha256, size, fmt,
+                preserve_claim=preserve_claim,
+                claim_owner=claim_owner,
+            )
             session.delete(session.get(DownloadIntent, track.id))
             # Force the SQL UPDATE to flush so we know the DB will accept it
             # while the file is still recoverable.
@@ -265,11 +287,22 @@ class FileOrganiser:
     # ── Same-path finalize / replace / adopt helpers ──────────────────────────
 
     def _finalize_in_place(
-        self, session: Session, track: Track, final_path: str, sha256: str, fmt: str,
+        self,
+        session: Session,
+        track: Track,
+        final_path: str,
+        sha256: str,
+        fmt: str,
+        *,
+        preserve_claim: bool = False,
+        claim_owner: Optional[str] = None,
     ) -> str:
         """Point *track* at a file already sitting at *final_path*."""
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
         self._update_db(session, track, final_path, sha256,
-                        os.path.getsize(final_path), fmt)
+                        os.path.getsize(final_path), fmt,
+                        preserve_claim=preserve_claim, claim_owner=claim_owner)
         intent = session.get(DownloadIntent, track.id)
         if intent:
             session.delete(intent)
@@ -288,6 +321,9 @@ class FileOrganiser:
         session: Session,
         temp_sha: str,
         fmt: str,
+        *,
+        preserve_claim: bool = False,
+        claim_owner: Optional[str] = None,
     ) -> str:
         """Atomically overwrite the track's own file with *temp_path*.
 
@@ -298,10 +334,14 @@ class FileOrganiser:
         """
         import uuid
 
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
         session.merge(DownloadIntent(track_id=track.id, staged_path=temp_path,
                                      target_path=final_path, expected_sha256=temp_sha,
                                      format=fmt))
         session.commit()
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
 
         staging = f"{final_path}.partial-{uuid.uuid4().hex[:8]}"
         try:
@@ -331,7 +371,8 @@ class FileOrganiser:
         # On a failure past this point the intent stays committed, so startup
         # reconciliation finalizes the (already swapped-in) file.
         self._update_db(session, track, final_path, temp_sha,
-                        os.path.getsize(final_path), fmt)
+                        os.path.getsize(final_path), fmt,
+                        preserve_claim=preserve_claim, claim_owner=claim_owner)
         session.delete(session.get(DownloadIntent, track.id))
         session.commit()
         try:
@@ -526,6 +567,29 @@ class FileOrganiser:
 
     # ── DB update ──────────────────────────────────────────────────────────────
 
+    def _lock_download_claim(
+        self,
+        session: Session,
+        track: Track,
+        claim_owner: Optional[str],
+    ) -> None:
+        if not claim_owner:
+            raise OrganiserError("Cannot organize a claimed download without its owner token")
+        with session.no_autoflush:
+            owner = session.execute(
+                select(Track.claim_owner)
+                .where(
+                    Track.id == track.id,
+                    Track.status == TrackStatus.DOWNLOADING.value,
+                    Track.claim_owner == claim_owner,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+        if owner is None:
+            raise OrganiserError(
+                f"Download claim for track {track.id} is no longer owned by this worker"
+            )
+
     def _update_db(
         self,
         session: Session,
@@ -534,6 +598,9 @@ class FileOrganiser:
         sha256: str,
         size: int,
         fmt: str,
+        *,
+        preserve_claim: bool = False,
+        claim_owner: Optional[str] = None,
     ) -> None:
         """
         Persist file metadata and pipeline state to the database.
@@ -560,15 +627,18 @@ class FileOrganiser:
         fmt:
             Audio format string: ``'flac'`` or ``'mp3'``.
         """
+        if preserve_claim:
+            self._lock_download_claim(session, track, claim_owner)
         track.file_path = final_path
         track.file_sha256 = sha256
         track.file_size_bytes = size
-        track.status = TrackStatus.DOWNLOADED.value
         track.format = fmt
-        track.claimed_at = None
-        track.heartbeat_at = None
-        track.claim_owner = None
-        track.daemon_run_id = None
+        if not preserve_claim:
+            track.status = TrackStatus.DOWNLOADED.value
+            track.claimed_at = None
+            track.heartbeat_at = None
+            track.claim_owner = None
+            track.daemon_run_id = None
         session.add(track)
         logger.debug(
             "DB updated for track %d: path=%r sha256=%s… size=%d fmt=%s",

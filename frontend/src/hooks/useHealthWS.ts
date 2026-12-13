@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { getDaemonToken } from '../services/api';
 
 export interface ServiceHealth {
   service: string;
@@ -51,10 +52,27 @@ export function useHealthWS() {
       const wsUrl = import.meta.env.DEV
         ? `ws://localhost:9079/ws/health`
         : `${protocol}//${host}/ws/health`;
+      const token = getDaemonToken();
+      if (!token) {
+        setIsConnected(false);
+        return;
+      }
+
+      const tokenBytes = new TextEncoder().encode(token);
+      const binaryToken = Array.from(tokenBytes, (byte) =>
+        String.fromCharCode(byte),
+      ).join('');
+      const encodedToken = btoa(binaryToken)
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
 
       let ws: WebSocket;
       try {
-        ws = new WebSocket(wsUrl);
+        ws = new WebSocket(wsUrl, [
+          'musicstream.v1',
+          `bearer.${encodedToken}`,
+        ]);
       } catch (err) {
         // SecurityError on bad URL etc. — schedule retry.
         console.error('WS construction failed:', err);
@@ -103,10 +121,26 @@ export function useHealthWS() {
       };
     };
 
+    const reconnectWithCurrentToken = () => {
+      if (reconnectTimeout.current) {
+        clearTimeout(reconnectTimeout.current);
+        reconnectTimeout.current = null;
+      }
+      if (wsRef.current) {
+        wsRef.current.onclose = null;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      setIsConnected(false);
+      connect();
+    };
+
+    window.addEventListener('musicstream:token-changed', reconnectWithCurrentToken);
     connect();
 
     return () => {
       mountedRef.current = false;
+      window.removeEventListener('musicstream:token-changed', reconnectWithCurrentToken);
       if (reconnectTimeout.current) {
         clearTimeout(reconnectTimeout.current);
         reconnectTimeout.current = null;

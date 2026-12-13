@@ -34,6 +34,7 @@ def _make_real_flac(tmp_path) -> str:
             "-c:a", "flac", "-y", out,
         ],
         check=True,
+        timeout=15,
     )
     assert os.path.isfile(out)
     return out
@@ -120,12 +121,32 @@ def test_ffmpeg_failure_returns_original(session, tmp_path, flac_track, monkeypa
         import subprocess as _sp
         return _sp.CompletedProcess(args=[], returncode=1, stdout=b"", stderr=b"fake ffmpeg error")
     import src.services.transcode as tr
-    monkeypatch.setattr(tr.subprocess, "run", boom)
+    monkeypatch.setattr(tr, "run_with_timeout", boom)
 
     new_path, new_fmt = apply_quality_cutoff(t.file_path, t, session)
 
     assert new_path == flac and new_fmt is None
     assert os.path.isfile(flac), "source must survive failed transcode"
+
+
+def test_transcode_timeout_removes_partial_output(session, tmp_path, flac_track, monkeypatch):
+    import subprocess as _sp
+    import src.services.transcode as tr
+
+    monkeypatch.setattr(config, "QUALITY_CUTOFF", "mp3_320")
+    t, flac = flac_track
+
+    def timeout(command, **kwargs):
+        open(command[-1], "wb").write(b"partial mp3")
+        raise _sp.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(tr, "run_with_timeout", timeout)
+
+    new_path, new_fmt = apply_quality_cutoff(t.file_path, t, session)
+
+    assert new_path == flac and new_fmt is None
+    assert os.path.isfile(flac)
+    assert not (tmp_path / "song.mp3").exists()
 
 
 def test_transcode_uses_a_suffix_when_mp3_path_is_already_owned(session, tmp_path, flac_track, monkeypatch):
