@@ -127,12 +127,16 @@ jobs:
           POSTGRES_PASSWORD: smoke
           POSTGRES_DB: musicstream
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U postgres -d musicstream"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
         ports:
           - 5432:5432
+      yt-pot-provider:
+        image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+        ports:
+          - 4416:4416
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -147,8 +151,11 @@ jobs:
           docker run -d --name smoke \
             --network host \
             --mount "type=bind,source=$media_dir,target=/tmp/media" \
-            -e DATABASE_URL="postgresql://postgres:smoke@localhost:5432/musicstream" \
+            -e DATABASE_URL="postgresql+psycopg2://postgres:smoke@localhost:5432/musicstream" \
+            -e POSTGRES_HOST=localhost \
+            -e POSTGRES_USER=postgres \
             -e POSTGRES_PASSWORD=smoke \
+            -e YTDLP_POT_PROVIDER_URL=http://localhost:4416 \
             -e DAEMON_API_TOKEN=smoke-token \
             -e SKIP_BACKGROUND_STARTUP=1 \
             -e MEDIA_DIR=/tmp/media \
