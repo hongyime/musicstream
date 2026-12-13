@@ -941,6 +941,7 @@ def _register_scheduler_jobs():
     )
     scheduler.add_job(tasks.cleanup_stale_temp_files, "interval", minutes=15, id="temp_file_cleanup", replace_existing=True, misfire_grace_time=GRACE)
     scheduler.add_job(tasks.listenbrainz_discovery, "cron", hour=4, id="lb_discovery", replace_existing=True, misfire_grace_time=GRACE)
+    scheduler.add_job(_scheduled_listen_history_sync, "cron", hour=4, minute=30, id="lb_history_sync", replace_existing=True, misfire_grace_time=GRACE)
     scheduler.add_job(tasks.full_integrity_check, "cron", day_of_week="wed,sun", hour=5, id="integrity_check", replace_existing=True, misfire_grace_time=GRACE)
     # Daily (not weekly) backstop: even with Step 7's parallel fire-and-forget
     # backup on every startup, a daemon that stays up for days without a
@@ -1300,6 +1301,40 @@ def _run_listen_history_sync(run_id: int) -> dict[str, Any]:
     finally:
         with _listen_history_sync_lock:
             _active_listen_history_runs.discard(run_id)
+
+
+def _scheduled_listen_history_sync() -> None:
+    """Daily automatic history sync; shares the manual trigger's run registry.
+
+    A running-but-not-active run is a leftover from a killed process: reclaim
+    it as interrupted so create_sync_run resumes it instead of skipping forever.
+    """
+    from src.db import get_session
+    from src.discovery.listenbrainz_history import create_sync_run
+    from src.models import ListenHistorySyncRun
+
+    with _listen_history_sync_lock:
+        with get_session() as session:
+            latest = (
+                session.query(ListenHistorySyncRun)
+                .order_by(ListenHistorySyncRun.id.desc())
+                .first()
+            )
+            if latest is not None and latest.status == "running":
+                if latest.id in _active_listen_history_runs:
+                    logger.info("ListenBrainz history sync already running (run %s); skipping scheduled run.", latest.id)
+                    return
+                latest.status = "partial"
+                latest.last_error = "interrupted"
+            run = create_sync_run(session)
+            run_id = run.id
+        _active_listen_history_runs.add(run_id)
+
+    try:
+        result = _run_listen_history_sync(run_id)
+        logger.info("Scheduled ListenBrainz history sync complete: %s", result)
+    except Exception as exc:
+        logger.error("Scheduled ListenBrainz history sync failed: %s", exc, exc_info=True)
 
 
 @app.post(

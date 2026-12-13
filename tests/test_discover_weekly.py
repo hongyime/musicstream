@@ -42,16 +42,21 @@ JSPF = {
     ],
 }
 
+# Real ListenBrainz shape (verified live 2026-12-13): top-level "playlists",
+# identifier nested inside each playlist object. No "payload" wrapper.
 PLAYLIST_LIST = {
-    "payload": {
-        "playlists": [
-            {
-                "playlist": {"title": JSPF["title"]},
+    "count": 2,
+    "offset": 0,
+    "playlist_count": 2,
+    "playlists": [
+        {
+            "playlist": {
+                "title": JSPF["title"],
                 "identifier": "https://api.listenbrainz.org/1/playlist/aaaa1111-1111-1111-1111-111111111111",
             },
-            {"playlist": {"title": "Unrelated mixtape"}, "identifier": "x"},
-        ]
-    }
+        },
+        {"playlist": {"title": "Unrelated mixtape", "identifier": "x"}},
+    ],
 }
 
 
@@ -98,7 +103,7 @@ def dwe(session, seeded):
     http = _StubHTTP({
         # Order matters: createdfor must match before the generic /playlists key.
         "/playlists/createdfor": PLAYLIST_LIST,
-        "/playlists": {"payload": {"playlists": []}},
+        "/playlists": {"playlists": []},
         "/playlist/aaaa1111": {"playlist": JSPF},
     })
     dwe_engine = DiscoverWeekly(username="qa_user", http_session=http)
@@ -131,7 +136,7 @@ def test_run_resolves_queues_and_exports(session, tmp_path, monkeypatch, seeded)
     http = _StubHTTP({
         # Order matters: createdfor must match before the generic /playlists key.
         "/playlists/createdfor": PLAYLIST_LIST,
-        "/playlists": {"payload": {"playlists": []}},
+        "/playlists": {"playlists": []},
         "/playlist/aaaa1111": {"playlist": JSPF},
     })
     dwe = DiscoverWeekly(username="qa_user", http_session=http)
@@ -364,7 +369,7 @@ def test_run_shares_one_lookup_across_lb_and_spotify_playlists(session, seeded, 
     monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
     http = _StubHTTP({
         "/playlists/createdfor": PLAYLIST_LIST,
-        "/playlists": {"payload": {"playlists": []}},
+        "/playlists": {"playlists": []},
         "/playlist/aaaa1111": {"playlist": JSPF},
     })
     spotify = _NoDbSpotify(
@@ -389,20 +394,21 @@ def test_run_shares_one_lookup_across_lb_and_spotify_playlists(session, seeded, 
 
 
 def _lb_item(title, mbid_suffix):
-    return {"playlist": {"title": title},
-            "identifier": f"https://api.listenbrainz.org/1/playlist/{mbid_suffix}-1111-1111-1111-111111111111"}
+    return {"playlist": {"title": title,
+            "identifier": f"https://api.listenbrainz.org/1/playlist/{mbid_suffix}-1111-1111-1111-111111111111"}}
 
 
 def test_find_weekly_playlists_prefers_latest_date(session):
-    own = {"payload": {"playlists": [
+    own = {"playlists": [
         _lb_item("Weekly Exploration for u, week of 2026-10-01 Thu", "aaaa0001"),
         _lb_item("Weekly Exploration (no date at all)", "aaaa0002"),
         _lb_item("Weekly Jams for u, week of 2026-09-14 Mon", "bbbb0001"),
-    ]}}
-    createdfor = {"payload": {"playlists": [
+    ]}
+    createdfor = {"playlists": [
         _lb_item("Weekly Exploration for u, week of 2026-11-30 Mon", "aaaa0003"),
         _lb_item("Weekly Jams for u, week of 2026-11-23 Mon", "bbbb0002"),
-    ]}}
+        _lb_item("Daily Jams for u, 2026-12-11 Fri", "dddd0001"),
+    ]}
     http = _StubHTTP({"/playlists/createdfor": createdfor, "/playlists": own})
 
     found = {p["kind"]: p for p in DiscoverWeekly(username="u", http_session=http).find_weekly_playlists()}
@@ -410,14 +416,15 @@ def test_find_weekly_playlists_prefers_latest_date(session):
     assert found["weekly_exploration"]["title"].endswith("2026-11-30 Mon")
     assert found["weekly_exploration"]["mbid"].startswith("aaaa0003")
     assert found["weekly_jams"]["title"].endswith("2026-11-23 Mon")
+    assert found["daily_jams"]["mbid"].startswith("dddd0001")
 
 
 def test_find_weekly_playlists_undated_titles_keep_feed_order(session):
-    own = {"payload": {"playlists": [
+    own = {"playlists": [
         _lb_item("Weekly Exploration first undated", "cccc0001"),
         _lb_item("Weekly Exploration second undated", "cccc0002"),
-    ]}}
-    http = _StubHTTP({"/playlists/createdfor": {"payload": {"playlists": []}}, "/playlists": own})
+    ]}
+    http = _StubHTTP({"/playlists/createdfor": {"playlists": []}, "/playlists": own})
 
     found = DiscoverWeekly(username="u", http_session=http).find_weekly_playlists()
 

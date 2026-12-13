@@ -174,7 +174,7 @@ V13 token age > TOKEN_WARN_HOURS ∧ refresh-fail → alert webhook + /auth/stat
 | T18 | x      | token early-warning: hourly probe + silent refresh (secret-aware) + degraded auth/status | V13 |
 | T19 | x      | transcode-on-import hooked post-organise (both finalize paths); real-ffmpeg tests; failure keeps FLAC  | V10 |
 | T20 | x      | bulk-UPDATE upgrade pass + Sat 02:00 cron + POST /upgrade-pass; UPGRADE_PASS_LIMIT=500 trickle cap (mass-requeue incident 2026-08-25 → restored) | V11,V7 |
-| T21 | x      | DiscoverWeekly fetcher: /user/{u}/playlists + /playlist/{mbid} JSPF; ⚠ LIVE RUN EMPTY — troi-bot feed requires opt-in: follow listenbrainz.org/user/troi-bot | V9 |
+| T21 | x      | DiscoverWeekly fetcher: /user/{u}/playlists (+/createdfor) + /playlist/{mbid} JSPF; real API shape is top-level `playlists` with nested `playlist.identifier` (payload-wrapped shape was a parser bug found 2026-12-13, fixed with Daily Jams kind) | V9 |
 | T22 | x      | migration 0006 kind column; resolver MBID → fuzzy±5s → synthetic mb:{mbid} track (repo convention, not lb:recording:) via _ingest_recommendation(kind=…) | V9 |
 | T23 | x      | Mon 06:00 cron + POST /discover-weekly + resolved m3u export; fixture-pinned offline tests | V8,V9 |
 | T24 | x      | GET /library?q/artist/album/format/status/page — ILIKE search at personal scale (trgm idx deferred, not needed <150k rows) | §W3.I |
@@ -389,7 +389,8 @@ integration is included.
   and is covered in `tests/test_backup_robustness.py`. Do not add a second
   restore drill; inspect and report the latest verification result.
 - Existing ListenBrainz configuration is used for recommendation discovery.
-  History import is a separate, user-triggered, read-only feature.
+  History import is a separate, read-only feature: manual endpoint plus a daily
+  scheduled sync (04:30, `lb_history_sync`).
 - Existing file SHA-256 and integrity checking should be reused for archive
   reporting; do not add a second hashing implementation.
 
@@ -434,9 +435,9 @@ entries. It never writes to media files or updates database records.
   outcome row is unique on `(daemon_run_id, track_id)`. Each admitted track
   resolves to exactly one `succeeded`, `failed`, or `interrupted` outcome;
   provider attempts remain separate evidence. Unattempted tracks get no row.
-- V40: ListenBrainz history is fetched only after an authenticated, explicit
-  user sync request. Import is read-only: the application never submits
-  listens, and no background schedule runs in this version.
+- V40: ListenBrainz history is fetched after an authenticated, explicit user
+  sync request or by the daily scheduled sync (`lb_history_sync`, 04:30).
+  Import is read-only: the application never submits listens.
 - V41: Listen events have a deterministic source-event key with a database
   uniqueness constraint. Re-importing the same event is idempotent; local
   history rows contain only the fields needed for display, matching, and export.
@@ -464,7 +465,7 @@ entries. It never writes to media files or updates database records.
 |---|---|---|---|---|
 | T37 | Make orphan quarantine collision-safe | `src/ingestion/organiser.py`, `tests/test_organiser.py` | Fixed-time and concurrent destination collisions preserve every source byte stream under distinct names; injected move failures leave the source intact and are surfaced. | done |
 | T38 | Link provider attempts to run/track outcomes | `src/models.py`, `src/ingestion/downloader.py`, `src/core/tasks.py`, `src/daemon.py`, `migrations/versions/`, `tests/test_downloader.py`, `tests/test_integration_endpoints.py` | Add a nullable run ID to out-of-run-compatible attempts and a unique run-track outcome table; existing job summaries count terminal outcomes. Tier-0 failure then tier-2 success yields two attempts and one success; worker loss resolves as interrupted; unattempted tracks remain absent. | done |
-| T39 | Add bounded ListenBrainz history import and protected data API | `src/models.py`, `src/discovery/listenbrainz_history.py`, `src/core/config.py`, `src/daemon.py`, `migrations/versions/`, `tests/test_listenbrainz_history.py`, `tests/test_integration_endpoints.py` | Mocked API tests cover pagination, same-second page-boundary ambiguity (incomplete, no prune), rate pacing, timeout/error resume, duplicate events, 30-day expiry only after success, explicit-sync-only behavior, token redaction, export, and delete isolation. | done |
+| T39 | Add bounded ListenBrainz history import and protected data API | `src/models.py`, `src/discovery/listenbrainz_history.py`, `src/core/config.py`, `src/daemon.py`, `migrations/versions/`, `tests/test_listenbrainz_history.py`, `tests/test_integration_endpoints.py` | Mocked API tests cover pagination, same-second page-boundary ambiguity (incomplete, no prune), rate pacing, timeout/error resume, duplicate events, 30-day expiry only after success, manual + daily-scheduled sync behavior, token redaction, export, and delete isolation. | done |
 | T40 | Add the history panel and user controls | `frontend/src/App.tsx`, `frontend/src/services/api.ts`, `frontend/src/components/ListenHistoryPanel.tsx`, `frontend/src/__tests__/ListenHistoryPanel.test.tsx` | The panel supports explicit sync, recent rows, JSON/CSV export, and delete confirmation; loading, partial/failure, empty, and success states are tested. Existing bearer-auth and two-worker test conventions remain intact. | done |
 | T41 | Add a bounded, resumable archive manifest reporter | `src/scripts/archive_manifest.py`, `src/integrity/checker.py`, `tests/test_archive_manifest.py` | Tests prove stable sorted output, moved-file identity, changed/missing/unreadable reporting, bounded resume, and preservation of the prior complete manifest on interruption. A local pilot records elapsed time and peak resource use before full-library adoption. | done |
 
