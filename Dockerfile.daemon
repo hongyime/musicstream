@@ -38,6 +38,8 @@ WORKDIR /app
 # server: a v17 client's pg_dump emits \restrict / SET transaction_timeout that
 # a v16 server cannot cleanly restore. Installed from the PGDG apt repo, which
 # carries major-version-specific client packages (Debian trixie ships only v17).
+# Keep Debian security updates current; derive the PGDG codename from the base.
+# hadolint ignore=DL3008,SC1091
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && install -d /usr/share/postgresql-common/pgdg \
