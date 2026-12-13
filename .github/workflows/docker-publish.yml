@@ -95,10 +95,13 @@ jobs:
             exit 1
           fi
           echo "Production image yt-dlp version matches requirements.txt: $actual"
+      - name: Short image tag
+        id: short_sha
+        run: echo "value=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - name: Trivy vulnerability scan
         uses: aquasecurity/trivy-action@0.35.0
         with:
-          image-ref: ${{ steps.image.outputs.name }}:sha-${GITHUB_SHA::7}
+          image-ref: ${{ steps.image.outputs.name }}:sha-${{ steps.short_sha.outputs.value }}
           format: table
           exit-code: "1"
           ignore-unfixed: true
