@@ -54,6 +54,8 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           target: production
+          # Resolve mutable base tags on each release, not from stale build cache.
+          pull: true
           platforms: linux/amd64
           # Single architecture without attestations; retention also inspects manifests.
           provenance: false
