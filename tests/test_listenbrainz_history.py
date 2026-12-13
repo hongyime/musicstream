@@ -426,3 +426,82 @@ def test_http_failure_preserves_history_and_never_logs_raw_response(factory):
         run = session.get(ListenHistorySyncRun, run_id)
         assert "secret-token" not in run.last_error
         assert session.query(ListenHistoryEvent).count() == 1
+
+
+def _committing_get_session(factory):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_get_session():
+        session = factory()
+        try:
+            yield session
+            session.commit()
+        finally:
+            session.close()
+
+    return fake_get_session
+
+
+def test_scheduled_history_sync_creates_and_runs_sync(factory, monkeypatch):
+    import src.daemon as daemon
+
+    calls: list[int] = []
+    monkeypatch.setattr("src.db.get_session", _committing_get_session(factory))
+    monkeypatch.setattr(
+        "src.daemon._run_listen_history_sync",
+        lambda run_id: calls.append(run_id) or {"run_id": run_id, "status": "completed"},
+    )
+
+    daemon._scheduled_listen_history_sync()
+
+    assert len(calls) == 1
+    daemon._active_listen_history_runs.discard(calls[0])  # mock bypasses the real discard
+    with factory() as session:
+        run = session.get(ListenHistorySyncRun, calls[0])
+        assert run is not None
+        assert run.status == "running"
+
+
+def test_scheduled_history_sync_skips_when_run_active(factory, monkeypatch):
+    import src.daemon as daemon
+
+    with factory.begin() as session:
+        run = create_sync_run(session)
+        run.status = "running"
+        running_id = run.id
+
+    calls: list[int] = []
+    monkeypatch.setattr("src.db.get_session", _committing_get_session(factory))
+    monkeypatch.setattr("src.daemon._run_listen_history_sync", lambda run_id: calls.append(run_id))
+    daemon._active_listen_history_runs.add(running_id)
+    try:
+        daemon._scheduled_listen_history_sync()
+    finally:
+        daemon._active_listen_history_runs.discard(running_id)
+
+    assert calls == []
+    with factory() as session:
+        assert session.query(ListenHistorySyncRun).count() == 1
+
+
+def test_scheduled_history_sync_reclaims_stale_running_run(factory, monkeypatch):
+    import src.daemon as daemon
+
+    with factory.begin() as session:
+        run = create_sync_run(session)
+        run.status = "running"
+        stale_id = run.id
+
+    calls: list[int] = []
+    monkeypatch.setattr("src.db.get_session", _committing_get_session(factory))
+    monkeypatch.setattr(
+        "src.daemon._run_listen_history_sync",
+        lambda run_id: calls.append(run_id) or {"run_id": run_id, "status": "completed"},
+    )
+
+    daemon._scheduled_listen_history_sync()
+
+    assert calls == [stale_id]
+    with factory() as session:
+        assert session.query(ListenHistorySyncRun).count() == 1

@@ -327,6 +327,7 @@ gzip -dc backups/musicstream_<TS>.sql.gz | psql -U musicstream -d musicstream   
 `spotify_sync` every 15min · `saved_albums_sync` every 6h · `followed_artists_sync` Sun 06:00 ·
 `liked_artists_expand` daily 02:00 · `download_pipeline` every 4h (00:00, 04:00, 08:00,
 12:00, 16:00, 20:00) · `stale_download_requeue` every 15min · `lb_discovery` daily 04:00 ·
+`lb_history_sync` daily 04:30 ·
 `integrity_check` Wed/Sun 05:00 · `db_backup` daily 05:00 · `backup_restore_verify` monthly on
 day 1 at 06:00 · `download_attempt_prune` daily 05:30 · `token_probe` hourly · `upgrade_pass`
 Sat 02:00 · `discover_weekly` Mon 06:00 · `ytdlp_update` daily 07:00 (PyPI drift check only — logs a

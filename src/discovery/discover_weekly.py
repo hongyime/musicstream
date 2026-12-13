@@ -32,6 +32,7 @@ _LB_BASE = "https://api.listenbrainz.org"
 _MBID_URI_RE = re.compile(r"musicbrainz\.org/recording/([0-9a-f-]{36})", re.I)
 
 WEEKLY_KINDS = {
+    "daily jams": "daily_jams",
     "weekly jams": "weekly_jams",
     "weekly exploration": "weekly_exploration",
     "weekly discovery": "weekly_exploration",  # older troi naming
@@ -156,14 +157,17 @@ class DiscoverWeekly:
         found: dict[str, tuple[date, dict]] = {}
         for feed_url in feeds:
             resp = self._get(feed_url)
-            items = resp.get("payload", {}).get("playlists", []) or []
+            items = resp.get("playlists") or (resp.get("payload") or {}).get("playlists") or []
             for item in items:
                 title = (item.get("playlist") or {}).get("title") or item.get("title") or ""
                 matched_kind = self._match_weekly(title)
                 if not matched_kind:
                     continue
                 mbid = self._mbid_from_identifier(
-                    item.get("identifier") or item.get("mbid") or ""
+                    item.get("identifier")
+                    or item.get("mbid")
+                    or (item.get("playlist") or {}).get("identifier")
+                    or ""
                 )
                 if not mbid:
                     continue
