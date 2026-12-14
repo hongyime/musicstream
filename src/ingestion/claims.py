@@ -31,6 +31,10 @@ _active_claim_owners: dict[int, str] = {}
 _active_claim_owners_lock = threading.Lock()
 
 
+def is_shutting_down() -> bool:
+    return _shutting_down.is_set()
+
+
 def request_shutdown() -> None:
     """Signal all download sweeps to stop picking up new tracks (P0-2)."""
     _shutting_down.set()

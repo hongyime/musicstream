@@ -588,7 +588,10 @@ def _run_download_pipeline(
         concurrent_sweep = os.environ.get(
             "LIBRESPOT_SWEEP_CONCURRENT", "false",
         ).lower() in ("1", "true", "yes", "on")
-        if concurrent_sweep and not max_tracks:
+        tier0_external = os.environ.get("TIER0_EXTERNAL", "").lower() in ("1", "true", "yes", "on")
+        if tier0_external:
+            logger.info("Tier0 external (sidecar owns the librespot sweep); skipping in-process phase.")
+        if concurrent_sweep and not max_tracks and not tier0_external:
             # Escape hatch for controlled experiments. Default stays serial so
             # streaming workers never overlap with the pooled downloader.
             import concurrent.futures as _cf
@@ -610,7 +613,9 @@ def _run_download_pipeline(
                 max(0, max_tracks) if max_tracks else 0
             )
             budget = _librespot_budget()
-            if budget > 0 and (not max_tracks or remaining_tracks > 0):
+            if tier0_external:
+                pass  # sidecar owns Tier0 (T5.2)
+            elif budget > 0 and (not max_tracks or remaining_tracks > 0):
                 lib_dl, lib_fail = _librespot_phase(budget, remaining_tracks)
             else:
                 logger.info("Skipping librespot phase: pipeline budget is exhausted.")

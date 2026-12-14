@@ -141,6 +141,7 @@ services:
       # regardless of the host path in EXTERNAL_MEDIA_DRIVE.
       - MEDIA_DIR=/media
       - SCHEDULER_EXTERNAL=1
+      - TIER0_EXTERNAL=1
     # Use public DNS — Docker's internal resolver ([Errno -2] Name or service not known)
     # can fail to resolve some hostnames.  Cloudflare first, Google as fallback.
     dns:
@@ -235,6 +236,52 @@ services:
       resources:
         limits:
           memory: 2048M
+    depends_on:
+      postgres:
+        condition: service_healthy
+      yt-pot-provider:
+        condition: service_healthy
+
+  tier0:
+    # Tier0 librespot sidecar (T5.2): only service carrying librespot.
+    build:
+      context: .
+      dockerfile: Dockerfile.daemon
+      target: tier0
+    container_name: musicstream-tier0
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Singapore
+      - PYTHONUNBUFFERED=1
+      - DATABASE_URL=postgresql+psycopg2://musicstream:${POSTGRES_PASSWORD}@postgres:5432/musicstream
+      - MEDIA_DIR=/media
+      - SPOTIFY_TOKEN_CACHE=/app/spotify_token.json
+      - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID}
+      - SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET}
+      - SPOTIFY_USERNAME=${SPOTIFY_USERNAME:-}
+      - SPOTIFY_PASSWORD=${SPOTIFY_PASSWORD:-}
+      - LIBRESPOT_CREDENTIALS_FILE=/app/data/librespot_credentials.json
+      - ACOUSTID_API_KEY=${ACOUSTID_API_KEY}
+      - DISABLE_DOWNLOADS=${DISABLE_DOWNLOADS:-}
+    volumes:
+      - ${EXTERNAL_MEDIA_DRIVE}:/media
+      - ./logs:/app/logs
+      - ./data:/app/data
+      - ./spotify_token.json:/app/spotify_token.json
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
     depends_on:
       postgres:
         condition: service_healthy

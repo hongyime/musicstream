@@ -16,8 +16,8 @@ def pipeline_factory(monkeypatch: pytest.MonkeyPatch) -> Mock:
     factory = Mock(return_value=orchestrator)
     monkeypatch.setattr("src.ingestion.downloader.DownloadOrchestrator", factory)
     monkeypatch.setattr("src.db.get_session", nullcontext)
-    monkeypatch.setattr(tasks, "reset_orphaned_downloads", Mock())
-    monkeypatch.setattr(tasks, "_log_burn_rate", Mock())
+    monkeypatch.setattr("src.core.jobs.pipeline.reset_orphaned_downloads", Mock())
+    monkeypatch.setattr("src.core.jobs.pipeline._log_burn_rate", Mock())
     monkeypatch.setenv("LIBRESPOT_SWEEP_CONCURRENT", "false")
     return factory
 
@@ -62,14 +62,13 @@ def test_pipeline_setup_failure_releases_guard(pipeline_factory: Mock) -> None:
 def test_pipeline_passes_shared_deadline_and_track_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(tasks, "DOWNLOAD_PIPELINE_MAX_SECONDS", 120, raising=False)
-    monkeypatch.setattr(tasks, "DOWNLOAD_PIPELINE_MAX_TRACKS", 5, raising=False)
-    monkeypatch.setattr(tasks.time, "monotonic", lambda: 1000.0)
-    monkeypatch.setattr(tasks, "_record_run_start", lambda _kind: 17)
+    monkeypatch.setattr("src.core.jobs.pipeline.DOWNLOAD_PIPELINE_MAX_SECONDS", 120, raising=False)
+    monkeypatch.setattr("src.core.jobs.pipeline.DOWNLOAD_PIPELINE_MAX_TRACKS", 5, raising=False)
+    monkeypatch.setattr("src.core.jobs.pipeline.time.monotonic", lambda: 1000.0)
+    monkeypatch.setattr("src.core.jobs.pipeline._record_run_start", lambda _kind: 17)
     completions: list[tuple[int, int, int]] = []
     monkeypatch.setattr(
-        tasks,
-        "_record_run_complete",
+        "src.core.jobs.pipeline._record_run_complete",
         lambda *, run_id, downloaded, failed: completions.append(
             (run_id, downloaded, failed),
         ),
@@ -80,7 +79,7 @@ def test_pipeline_passes_shared_deadline_and_track_cap(
         run_args.append((run_id, deadline, max_tracks))
         return 2, 1
 
-    monkeypatch.setattr(tasks, "_run_download_pipeline", run_pipeline)
+    monkeypatch.setattr("src.core.jobs.pipeline._run_download_pipeline", run_pipeline)
 
     assert tasks.download_pipeline(run_type="test") == (2, 1)
     assert run_args == [(17, 1120.0, 5)]
