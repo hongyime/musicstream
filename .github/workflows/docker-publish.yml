@@ -101,7 +101,7 @@ jobs:
         id: short_sha
         run: echo "value=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.image.outputs.name }}:sha-${{ steps.short_sha.outputs.value }}
           trivyignores: .trivyignore.yaml
