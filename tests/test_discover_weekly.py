@@ -110,6 +110,63 @@ def dwe(session, seeded):
     return dwe_engine
 
 
+class _HtmlChallengeResp:
+    status_code = 200
+    headers = {"Content-Type": "text/html; charset=utf-8"}
+    text = "<!DOCTYPE html><title>Verifying your browser</title>"
+
+    def json(self):
+        raise ValueError("No JSON")
+
+
+class _ChallengeThenStub:
+    def __init__(self, stub):
+        self.stub = stub
+        self.calls = 0
+
+    def get(self, url, timeout=None):
+        self.calls += 1
+        if self.calls == 1:
+            return _HtmlChallengeResp()
+        return self.stub.get(url, timeout=timeout)
+
+
+def test_get_retries_browser_challenge_then_succeeds(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+    http = _ChallengeThenStub(_StubHTTP({"/playlists": {"playlists": []}}))
+    dwe = DiscoverWeekly(username="qa_user", http_session=http)
+
+    result = dwe._get("https://api.listenbrainz.org/1/user/qa_user/playlists")
+
+    assert result == {"playlists": []}
+    assert http.calls == 2
+    assert sleeps == [15.0]
+
+
+def test_get_persistent_browser_challenge_raises(monkeypatch):
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda seconds: sleeps.append(seconds))
+
+    class AlwaysHtml:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, timeout=None):
+            self.calls += 1
+            return _HtmlChallengeResp()
+
+    http = AlwaysHtml()
+    dwe = DiscoverWeekly(username="qa_user", http_session=http)
+
+    with pytest.raises(RuntimeError, match="browser challenge persisted"):
+        dwe._get("https://api.listenbrainz.org/1/user/qa_user/playlists")
+
+    assert http.calls == 6
+    assert sleeps == [15.0, 30.0, 60.0, 120.0, 120.0]
+    assert dwe._rl.is_healthy("listenbrainz")
+
+
 def test_find_weekly_playlists_filters_and_extracts_mbid(dwe):
     found = dwe.find_weekly_playlists()
     assert len(found) == 1

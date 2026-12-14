@@ -21,7 +21,13 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from src.models import Base, LbRecommendation, Track, TrackStatus
-from src.discovery.listenbrainz import ListenBrainzDiscovery, BACKFILL_COUNT, POLL_COUNT
+from src.discovery.listenbrainz import (
+    BACKFILL_COUNT,
+    POLL_COUNT,
+    ListenBrainzDiscovery,
+    is_browser_challenge,
+    make_lb_session,
+)
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -118,6 +124,57 @@ class TestFetchRecommendations:
             recs = d._fetch_recommendations(100)
         assert len(recs) == 1
 
+    def test_retries_browser_challenge_then_succeeds(self):
+        d = _make_discovery()
+        challenge = MagicMock()
+        challenge.status_code = 200
+        challenge.headers = {"Content-Type": "text/html; charset=utf-8"}
+        challenge.text = "<!DOCTYPE html><title>Verifying your browser</title>"
+        ok = MagicMock()
+        ok.status_code = 200
+        ok.headers = {"Content-Type": "application/json"}
+        ok.json.return_value = {"payload": {"mbids": [_make_rec("mbid-after-challenge")]}}
+        with patch.object(d._lb_session, "get", side_effect=[challenge, ok]) as mock_get:
+            d._rl.is_healthy = MagicMock(return_value=True)
+            d._rl.record_success = MagicMock()
+            d._rl.record_failure = MagicMock()
+            d._rl.wait = MagicMock()
+            recs = d._fetch_recommendations(100)
+        assert [r["recording_mbid"] for r in recs] == ["mbid-after-challenge"]
+        assert mock_get.call_count == 2
+        assert d._rl.wait.call_args_list[0].kwargs["retry_after"] == 15.0
+
+    def test_curl_cffi_connection_error_uses_retry_budget(self):
+        from src.exceptions import ListenBrainzError
+
+        curl_requests = pytest.importorskip("curl_cffi.requests")
+        curl_exc = curl_requests.exceptions.ConnectionError
+        d = _make_discovery()
+        with patch.object(d._lb_session, "get", side_effect=curl_exc("refused")) as mock_get:
+            d._rl.is_healthy = MagicMock(return_value=True)
+            d._rl.record_failure = MagicMock()
+            d._rl.wait = MagicMock()
+            with pytest.raises(ListenBrainzError, match="Network error fetching recommendations"):
+                d._fetch_recommendations(100)
+        assert mock_get.call_count == 3
+
+    def test_persistent_browser_challenge_raises_and_keeps_breaker_closed(self):
+        from src.exceptions import ListenBrainzError
+
+        d = _make_discovery()
+        challenge = MagicMock()
+        challenge.status_code = 200
+        challenge.headers = {"Content-Type": "text/html; charset=utf-8"}
+        challenge.text = "<!DOCTYPE html>Verifying your browser"
+        with patch.object(d._lb_session, "get", return_value=challenge) as mock_get:
+            d._rl.is_healthy = MagicMock(return_value=True)
+            d._rl.record_failure = MagicMock()
+            d._rl.wait = MagicMock()
+            with pytest.raises(ListenBrainzError, match="browser challenge persisted"):
+                d._fetch_recommendations(100)
+        assert mock_get.call_count == 6
+        assert d._rl.record_failure.call_count == 0
+
     def test_raises_on_http_error(self):
         from src.exceptions import ListenBrainzError
         d = _make_discovery()
@@ -135,6 +192,34 @@ class TestFetchRecommendations:
         d = ListenBrainzDiscovery(token="tok", username="")
         with pytest.raises(ListenBrainzError, match="LISTENBRAINZ_USERNAME"):
             d._fetch_recommendations(100)
+
+
+class TestChallengeHelpers:
+    def test_is_browser_challenge_detects_html(self):
+        resp = MagicMock()
+        resp.headers = {"Content-Type": "text/html; charset=utf-8"}
+        resp.text = "<!DOCTYPE html>Verifying your browser"
+        assert is_browser_challenge(resp) is True
+
+    def test_is_browser_challenge_detects_html_without_content_type(self):
+        resp = MagicMock()
+        resp.headers = {}
+        resp.text = "  <html>Verifying your browser</html>"
+        assert is_browser_challenge(resp) is True
+
+    def test_is_browser_challenge_false_for_json(self):
+        resp = MagicMock()
+        resp.headers = {"Content-Type": "application/json"}
+        resp.text = '{"payload": {}}'
+        assert is_browser_challenge(resp) is False
+
+    def test_make_lb_session_returns_usable_session(self):
+        session = make_lb_session()
+        assert callable(session.get)
+
+    def test_make_lb_session_prefers_curl_cffi_when_available(self):
+        curl_requests = pytest.importorskip("curl_cffi.requests")
+        assert isinstance(make_lb_session(), curl_requests.Session)
 
 
 # ── _ingest_recommendation ────────────────────────────────────────────────────

@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 import requests
 from sqlalchemy.orm import Session
@@ -53,6 +53,47 @@ MB_WS2_BASE    = "https://musicbrainz.org/ws/2"
 
 BACKFILL_COUNT = 200
 POLL_COUNT     = 100
+
+# ListenBrainz intermittently answers non-browser clients with a 200 HTML
+# browser-challenge page (observed for minutes at a time from this egress);
+# back off and retry instead of failing the call.
+CHALLENGE_BACKOFF_S = (15.0, 30.0, 60.0, 120.0, 120.0)
+
+
+def make_lb_session() -> Any:
+    """Chrome-impersonating session when curl_cffi is available, else requests."""
+    try:
+        from curl_cffi.requests import Session as _ImpersonatingSession
+
+        return _ImpersonatingSession(impersonate="chrome")
+    except Exception:
+        return requests.Session()
+
+
+try:
+    from curl_cffi.requests.exceptions import RequestException as _CurlRequestException
+
+    LB_REQUEST_EXCEPTIONS: tuple[type[BaseException], ...] = (
+        requests.RequestException,
+        _CurlRequestException,
+    )
+except Exception:  # curl_cffi absent: plain requests session/error path only
+    LB_REQUEST_EXCEPTIONS = (requests.RequestException,)
+
+
+def is_browser_challenge(resp: Any) -> bool:
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        content_type = headers.get("Content-Type") or headers.get("content-type") or ""
+    except Exception:
+        content_type = ""
+    if isinstance(content_type, str) and "text/html" in content_type.lower():
+        return True
+    text = getattr(resp, "text", "")
+    if isinstance(text, str):
+        stripped = text.lstrip().lower()
+        return stripped.startswith("<!doctype") or stripped.startswith("<html")
+    return False
 
 
 # ── Main discovery class ──────────────────────────────────────────────────────
@@ -81,7 +122,7 @@ class ListenBrainzDiscovery:
         self._provider_limiter = get_adaptive_provider_limiter()
 
         # Shared HTTP session for ListenBrainz calls
-        self._lb_session = requests.Session()
+        self._lb_session = make_lb_session()
         if self._token:
             self._lb_session.headers.update({"Authorization": f"Token {self._token}"})
 
@@ -164,7 +205,9 @@ class ListenBrainzDiscovery:
         url = self.API_URL.format(username=self._username)
         params = {"count": count, "artist_type": "top"}
 
-        for attempt in range(3):
+        attempt = 0
+        challenge_retries = 0
+        while attempt < 3:
             if not self._rl.is_healthy("listenbrainz"):
                 raise ListenBrainzError("ListenBrainz service is currently unhealthy (circuit breaker open)")
 
@@ -176,14 +219,23 @@ class ListenBrainzDiscovery:
                     "listenbrainz", self._lb_session.get,
                     url, params=params, timeout=30,
                 )
-            except requests.RequestException as exc:
+            except LB_REQUEST_EXCEPTIONS as exc:
                 self._rl.record_failure("listenbrainz")
-                if attempt == 2:
+                attempt += 1
+                if attempt >= 3:
                     raise ListenBrainzError(f"Network error fetching recommendations: {exc}") from exc
-                logger.warning("ListenBrainz request failed (attempt %d/3): %s", attempt + 1, exc)
+                logger.warning("ListenBrainz request failed (attempt %d/3): %s", attempt, exc)
                 continue
 
             if resp.status_code == 200:
+                if is_browser_challenge(resp):
+                    if challenge_retries >= len(CHALLENGE_BACKOFF_S):
+                        raise ListenBrainzError("ListenBrainz browser challenge persisted after retries")
+                    delay = CHALLENGE_BACKOFF_S[challenge_retries]
+                    challenge_retries += 1
+                    logger.warning("ListenBrainz browser challenge; retry %d in %.0fs", challenge_retries, delay)
+                    self._rl.wait("listenbrainz", attempt=attempt, retry_after=delay)
+                    continue
                 self._rl.record_success("listenbrainz")
                 data = resp.json()
                 # Response shape: {"payload": {"mbids": [...]} } or {"payload": {"recordings": [...]}}
@@ -202,6 +254,7 @@ class ListenBrainzDiscovery:
                 self._rl.record_failure("listenbrainz")
                 logger.warning("ListenBrainz rate limited; retry-after=%.0fs", retry_after)
                 self._rl.wait("listenbrainz", attempt=attempt, retry_after=retry_after)
+                attempt += 1
                 continue
 
             self._rl.record_failure("listenbrainz")

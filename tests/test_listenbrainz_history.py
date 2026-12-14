@@ -43,6 +43,38 @@ class FakeResponse:
         return {"payload": {"listens": self._listens}}
 
 
+class ChallengeResponse:
+    status_code = 200
+    headers = {"Content-Type": "text/html; charset=utf-8"}
+    text = "<!DOCTYPE html><title>Verifying your browser</title>"
+
+    def json(self) -> dict[str, Any]:
+        raise ValueError("No JSON")
+
+
+class ChallengeThenHttpSession:
+    """First call gets the browser-challenge page, later calls delegate."""
+
+    def __init__(self, pages: list[list[dict[str, Any]]]) -> None:
+        self._delegate = FakeHttpSession(pages)
+        self.calls = 0
+
+    def get(self, url: str, *, params: dict[str, Any], timeout: float):
+        self.calls += 1
+        if self.calls == 1:
+            return ChallengeResponse()
+        return self._delegate.get(url, params=params, timeout=timeout)
+
+
+class AlwaysChallengeHttpSession:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def get(self, url: str, *, params: dict[str, Any], timeout: float):
+        self.calls += 1
+        return ChallengeResponse()
+
+
 class FakeHttpSession:
     def __init__(self, pages: list[list[dict[str, Any]]]) -> None:
         self.pages = pages
@@ -505,3 +537,42 @@ def test_scheduled_history_sync_reclaims_stale_running_run(factory, monkeypatch)
     assert calls == [stale_id]
     with factory() as session:
         assert session.query(ListenHistorySyncRun).count() == 1
+
+
+def test_browser_challenge_is_retried_then_sync_completes(factory):
+    now = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    with factory.begin() as session:
+        run = _run(session, now)
+        run_id = run.id
+
+    rate_limiter = FakeRateLimiter()
+    http = ChallengeThenHttpSession([[_listen(int(now.timestamp()) - 10, "Song")]])
+    importer = _importer(factory, http, now=now, rate_limiter=rate_limiter)
+
+    result = importer.sync_run(run_id)
+
+    assert result["status"] == "completed"
+    assert result["events_imported"] == 1
+    assert http.calls == 2
+    assert ("listenbrainz", 0, 15.0) in rate_limiter.waits
+
+
+def test_persistent_browser_challenge_fails_run_without_partial_import(factory):
+    now = datetime(2026, 12, 13, tzinfo=timezone.utc)
+    with factory.begin() as session:
+        run = _run(session, now)
+        run_id = run.id
+
+    rate_limiter = FakeRateLimiter()
+    http = AlwaysChallengeHttpSession()
+    importer = _importer(factory, http, now=now, rate_limiter=rate_limiter)
+
+    result = importer.sync_run(run_id)
+
+    assert result["status"] == "failed"
+    assert result["last_error"] == "browser_challenge"
+    assert result["events_imported"] == 0
+    assert len(rate_limiter.waits) == 5
+    assert rate_limiter.failures == 0
+    with factory() as session:
+        assert session.query(ListenHistoryEvent).count() == 0
