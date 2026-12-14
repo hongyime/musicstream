@@ -292,7 +292,9 @@ def _record_run_complete(run_id: Optional[int] = None, downloaded: int = 0, fail
                         downloaded=downloaded, failed=failed,
                         scraped=scraped, requeued=requeued, notes=notes,
                     )
-                except Exception as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     logger.debug("run-summary webhook skipped: %s", exc)
     except Exception as exc:
+        # Broad by design (T7 allowlist): run recording runs on every
+        # pipeline exit path and must never mask the pipeline result.
         logger.warning("Could not record run completion: %s", exc)

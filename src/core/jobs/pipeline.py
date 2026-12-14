@@ -7,6 +7,8 @@ from typing import Optional
 from src.core.config import (
     LOG_DIR, DOWNLOAD_PIPELINE_MAX_SECONDS, DOWNLOAD_PIPELINE_MAX_TRACKS, DOWNLOAD_PROGRESS_STALE_CHECKS_REQUIRED,
 )
+from sqlalchemy.exc import SQLAlchemyError
+
 from src.core import config as _config
 
 from src.core.jobs._common import _ACTIVE_RUN_IDS, _DOWNLOAD_PIPELINE_LOCK, _as_utc, _record_run_complete, _record_run_start, _record_run_track_outcome, _refresh_run_outcome_counters, download_progress_max_stale_hours, download_progress_startup_grace_seconds, logger, stale_download_minutes
@@ -539,6 +541,9 @@ def _run_download_pipeline(
     max_tracks: int = 0,
 ) -> tuple[int, int]:
     """Pipeline body; caller holds _DOWNLOAD_PIPELINE_LOCK."""
+    downloaded = failed = lib_dl = lib_fail = 0
+    phase_errors: list[str] = []
+    _merged = False
     try:
         logger.info("Running download pipeline…")
         # P0-1 (defense-in-depth): clear rows stranded in DOWNLOADING by a
@@ -567,8 +572,9 @@ def _run_download_pipeline(
                         deadline=deadline,
                         max_tracks=phase_max_tracks,
                     )
-            except Exception as exc:  # noqa: BLE001 — non-fatal; batch continues
+            except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
                 logger.error("librespot sweep failed (non-fatal): %s", exc, exc_info=True)
+                phase_errors.append(f"librespot:{type(exc).__name__}")
                 return 0, 0
 
         try:
@@ -583,8 +589,6 @@ def _run_download_pipeline(
         def _librespot_budget() -> float:
             return min(librespot_max_seconds, _remaining_seconds())
 
-        lib_dl = 0
-        lib_fail = 0
         concurrent_sweep = os.environ.get(
             "LIBRESPOT_SWEEP_CONCURRENT", "false",
         ).lower() in ("1", "true", "yes", "on")
@@ -604,8 +608,9 @@ def _run_download_pipeline(
                         downloaded, failed = orchestrator.download_pending(
                             session, deadline=deadline,
                         )
-                except Exception as exc:  # noqa: BLE001 — non-fatal; one bad batch != dead cycle
+                except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
                     logger.error("batch sweep failed (non-fatal): %s", exc, exc_info=True)
+                    phase_errors.append(f"batch:{type(exc).__name__}")
                     downloaded, failed = 0, 0
                 lib_dl, lib_fail = _lib_future.result()
         else:
@@ -631,8 +636,9 @@ def _run_download_pipeline(
                             deadline=deadline,
                             max_tracks=remaining_tracks,
                         )
-                except Exception as exc:  # noqa: BLE001 — non-fatal; one bad batch != dead cycle
+                except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
                     logger.error("batch sweep failed (non-fatal): %s", exc, exc_info=True)
+                    phase_errors.append(f"batch:{type(exc).__name__}")
                     downloaded, failed = 0, 0
             else:
                 downloaded, failed = 0, 0
@@ -643,12 +649,27 @@ def _run_download_pipeline(
         )
         downloaded += lib_dl
         failed += lib_fail
+        _merged = True
 
         _log_burn_rate()
-        return downloaded, failed
-    except Exception as exc:
+    except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
         logger.error("Download pipeline failed: %s", exc, exc_info=True)
-        return 0, 0
+        phase_errors.append(f"pipeline:{type(exc).__name__}")
+        if not _merged:
+            downloaded += lib_dl
+            failed += lib_fail
+    if phase_errors and run_id is not None:
+        try:
+            from src.db import get_session as _gs
+            from src.models import DaemonRun as _DR
+
+            with _gs() as _session:
+                _run = _session.get(_DR, run_id) if _session is not None else None
+                if _run is not None:
+                    _run.notes = "; ".join(phase_errors)[:500]
+        except (SQLAlchemyError, RuntimeError, OSError) as exc:
+            logger.debug("Could not record pipeline phase errors: %s", exc)
+    return downloaded, failed
 
 
 def full_download_pipeline() -> None:
@@ -657,7 +678,7 @@ def full_download_pipeline() -> None:
         return
     try:
         download_pipeline(run_type="scheduled")
-    except Exception as exc:
+    except (SQLAlchemyError, RuntimeError, OSError, ValueError) as exc:
         logger.error("Full download pipeline error: %s", exc, exc_info=True)
 
 

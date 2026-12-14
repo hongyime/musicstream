@@ -845,6 +845,9 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                     track.attempt_count = (track.attempt_count or 0) + 1
                     track.last_attempt_at = _utcnow()
             except Exception as exc:
+                # Broad by design (T7 allowlist): any tier failure falls
+                # through to the next tier; narrowing here would abort
+                # the track on the first provider's exotic error type.
                 if not _renew_download_claim(session, track.id, owner):
                     logger.warning(
                         "Track %d claim was replaced during %s; skipping stale failure",

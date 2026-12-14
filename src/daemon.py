@@ -774,7 +774,7 @@ def _build_deep_health_payload() -> dict[str, Any]:
         with get_session() as s:
             s.execute(_sa.text("SELECT 1"))
             db_ok = True
-    except Exception as exc:
+    except (_sa.exc.SQLAlchemyError, RuntimeError, OSError) as exc:
         reasons.append("db-unreachable")
         logger.debug("Deep health DB probe failed: %s", exc)
 
@@ -787,7 +787,7 @@ def _build_deep_health_payload() -> dict[str, Any]:
         try:
             with get_session() as s:
                 last_started = s.query(_sa.func.max(DaemonRun.started_at)).scalar()
-        except Exception as exc:
+        except (_sa.exc.SQLAlchemyError, RuntimeError, OSError) as exc:
             logger.debug("Deep health daemon-run probe failed: %s", exc)
 
     max_age = _int_env("DEEP_HEALTH_MAX_RUN_AGE_S", 26 * 3600, minimum=60)
@@ -1013,12 +1013,13 @@ def _lb_discovery_overdue() -> bool:
         from src.db import get_session
         from src.models import LbRecommendation
         from sqlalchemy import func
+        from sqlalchemy.exc import SQLAlchemyError
         with get_session() as session:
             last = session.query(func.max(LbRecommendation.fetched_at)).scalar()
         if last is None:
             return True
         return (datetime.now(timezone.utc) - last) > timedelta(hours=24)
-    except Exception as exc:
+    except (SQLAlchemyError, RuntimeError, OSError) as exc:
         logger.warning("Could not determine LB discovery overdue state: %s", exc)
         return False
 

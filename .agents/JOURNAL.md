@@ -198,3 +198,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-14 Deleted React frontend + built static/; server-rendered pages removed the Node build entirely, and the committed static/ duplicate existed only to serve that SPA.
 - 2026-12-14 Split downloader into claims/librespot-session/tier mixins behind the DownloadOrchestrator facade; mixins chosen over a rewrite because ~90 tests patch tier internals and the facade keeps their patch targets stable.
 - 2026-12-14 Isolated Tier0 librespot into its own sidecar image/service; the vulnerable-protobuf workaround now touches one replaceable container instead of the daemon image, and the daemon skips its sweep phase via TIER0_EXTERNAL.
+- 2026-12-14 Narrowed pipeline/DB-probe catches and record phase errors into DaemonRun.notes; kept API/job-boundary catches broad because they convert failures to structured responses, so narrowing only trades logged errors for 500s.
