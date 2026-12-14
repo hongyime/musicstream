@@ -19,9 +19,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, Depends, Header
-from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, Depends
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from apscheduler.schedulers.background import BackgroundScheduler
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyOAuth, SpotifyPKCE
@@ -510,53 +509,20 @@ app = FastAPI(title="Musicstream API", lifespan=lifespan)
 # query-string fallback (the latter would re-introduce the very leak we
 # fixed in #8).
 
-def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
-    """FastAPI dependency: enforce DAEMON_API_TOKEN bearer auth."""
-    if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
-        return
-    if not DAEMON_API_TOKEN:
-        # Fail closed when no operator token is configured.
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "DAEMON_API_TOKEN is not configured on the server. "
-                "Set it in the daemon environment to enable protected API routes."
-            ),
-        )
-    if not authorization:
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-    # Accept "Bearer <token>" only (case-insensitive scheme).
-    parts = authorization.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(status_code=401, detail="Authorization must be 'Bearer <token>'")
-    presented = parts[1].strip()
-    if not _secrets.compare_digest(presented, DAEMON_API_TOKEN):
-        raise HTTPException(status_code=403, detail="Invalid token")
+from src.api.auth import (  # noqa: E402
+    SESSION_COOKIE,
+    SESSION_MAX_AGE_S,
+    check_login_rate_limit,
+    record_login_attempt,
+    request_is_authenticated,
+    require_auth,
+    websocket_has_valid_token,
+)
+from src.api.pages import render_glance, render_login  # noqa: E402
+
+_websocket_has_valid_token = websocket_has_valid_token  # compat alias
 
 
-def _websocket_has_valid_token(websocket: WebSocket) -> bool:
-    if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
-        return True
-    if not DAEMON_API_TOKEN:
-        return False
-
-    import base64
-    import binascii
-
-    for protocol in websocket.scope.get("subprotocols", []):
-        if not protocol.startswith("bearer."):
-            continue
-        encoded = protocol.removeprefix("bearer.")
-        encoded += "=" * (-len(encoded) % 4)
-        try:
-            presented = base64.b64decode(
-                encoded, altchars=b"-_", validate=True,
-            ).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError, ValueError):
-            continue
-        if _secrets.compare_digest(presented, DAEMON_API_TOKEN):
-            return True
-    return False
 
 
 def _utc_iso() -> str:
@@ -2026,21 +1992,109 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         await manager.disconnect(websocket)
 
-# ── Static Files ──────────────────────────────────────────────────────────────
+# ── Minimal pages (T3.1v2/T4.1) ───────────────────────────────────────────────
+# Server-rendered glance + login replace the React SPA (T3.2 deletes
+# frontend/ + static/). Unknown paths 404 as JSON; no files are served.
 
-static_path = Path("static")
-static_path.mkdir(exist_ok=True)
+@app.get("/login", include_in_schema=False)
+async def login_page(request: Request):
+    if request_is_authenticated(request):
+        return RedirectResponse("/", status_code=303)
+    next_path = request.query_params.get("next") or "/"
+    return HTMLResponse(
+        render_login(next_path=next_path, error=request.query_params.get("error", ""))
+    )
 
-if (static_path / "assets").exists():
-    app.mount("/assets", StaticFiles(directory="static/assets"), name="static")
 
-@app.get("/{full_path:path}")
-async def serve_spa(full_path: str):
-    static_root = static_path.resolve()
-    file_path = (static_path / full_path).resolve()
-    if file_path.is_relative_to(static_root) and file_path.is_file():
-        return FileResponse(file_path)
-    index_path = static_path / "index.html"
-    if index_path.exists():
-        return FileResponse(index_path)
-    return JSONResponse({"error": "Dashboard not built. Run 'npm run build' in frontend folder."}, status_code=404)
+@app.post("/auth/token", include_in_schema=False)
+async def login_token(request: Request):
+    if not DAEMON_API_TOKEN:
+        return JSONResponse({"error": "DAEMON_API_TOKEN not configured"}, status_code=503)
+    import urllib.parse as _up
+
+    client_ip = request.client.host if request.client else "unknown"
+    is_json = "application/json" in request.headers.get("content-type", "")
+    if not check_login_rate_limit(client_ip):
+        if is_json:
+            return JSONResponse({"error": "Too many login attempts"}, status_code=429)
+        return RedirectResponse("/login?error=" + _up.quote("Too many attempts; wait a minute"), status_code=303)
+    record_login_attempt(client_ip)
+    token = ""
+    next_path = "/"
+    if is_json:
+        try:
+            body = await request.json()
+            token = str(body.get("token") or "")
+            next_path = str(body.get("next") or "/")
+        except Exception:  # noqa: BLE001 - malformed JSON body is just a bad login
+            token = ""
+    else:
+        import urllib.parse as _up2
+
+        params = _up2.parse_qs((await request.body()).decode("utf-8", "replace"))
+        token = (params.get("token") or [""])[0]
+        next_path = (params.get("next") or ["/"])[0]
+    if not (next_path.startswith("/") and not next_path.startswith("//")):
+        next_path = "/"
+    if not _secrets.compare_digest(token, DAEMON_API_TOKEN):
+        if is_json:
+            return JSONResponse({"error": "Invalid token"}, status_code=401)
+        return RedirectResponse(
+            "/login?error=" + _up.quote("Invalid token") + "&next=" + _up.quote(next_path),
+            status_code=303,
+        )
+    resp = RedirectResponse(next_path, status_code=303)
+    resp.set_cookie(
+        SESSION_COOKIE, DAEMON_API_TOKEN,
+        httponly=True, samesite="lax", path="/", max_age=SESSION_MAX_AGE_S,
+    )
+    return resp
+
+
+@app.post("/auth/logout", include_in_schema=False)
+async def logout_token():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+@app.get("/", include_in_schema=False)
+async def glance(request: Request):
+    if not request_is_authenticated(request):
+        return RedirectResponse("/login?next=/", status_code=303)
+    stats_resp = await asyncio.to_thread(get_stats)
+    burn_resp = await asyncio.to_thread(get_burn_rate)
+    auth_resp = await get_auth_status(request)
+    health = await asyncio.to_thread(_build_deep_health_payload)
+    jobs = [
+        _job_view(r)
+        for r in sorted(_merged_manual_jobs(), key=lambda r: r.get("queued_at") or "", reverse=True)[:3]
+    ]
+    banner = ""
+    banner_is_error = False
+    if request.query_params.get("auth") == "ok":
+        banner = "Spotify re-login succeeded."
+    elif request.query_params.get("error"):
+        banner = "Spotify login failed: " + request.query_params["error"]
+        banner_is_error = True
+    def _as_dict(value: Any) -> dict[str, Any]:
+        if hasattr(value, "model_dump"):
+            return value.model_dump()
+        return value or {}
+
+    return HTMLResponse(
+        render_glance(
+            stats=_as_dict(stats_resp.data),
+            burn=_as_dict(burn_resp.data),
+            health_status=str(health.get("status", "unknown")),
+            auth=_as_dict(auth_resp.data),
+            jobs=jobs,
+            banner=banner,
+            banner_is_error=banner_is_error,
+        )
+    )
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def not_found(full_path: str):
+    return JSONResponse({"error": "Not found. Minimal pages: / and /login"}, status_code=404)

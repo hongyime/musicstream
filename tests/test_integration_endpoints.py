@@ -42,6 +42,7 @@ async def api_client(
         monkeypatch.setattr(db, "_engine", engine)
         monkeypatch.setattr(db, "_session_factory", sessionmaker(bind=engine))
         monkeypatch.setattr(daemon, "DAEMON_API_TOKEN", TEST_TOKEN)
+        monkeypatch.setattr("src.core.config.DAEMON_API_TOKEN", TEST_TOKEN)
         # ASGITransport exercises routes without production DB/scheduler lifespan.
         async with AsyncClient(
             transport=ASGITransport(app=daemon.app), base_url="http://test",
@@ -67,8 +68,6 @@ async def test_validate_invalid_tracks(api_client: AsyncClient) -> None:
 async def test_cleanup_invalid_tracks_is_dry_run_orphan_inventory(
     api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    from src.core import tasks
-
     monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
     resp = await api_client.post(
         "/admin/cleanup-invalid-tracks?dry_run=true", headers=get_headers(),
@@ -84,8 +83,6 @@ async def test_cleanup_invalid_tracks_is_dry_run_orphan_inventory(
 async def test_orphan_cleanup_allows_guarded_non_dry_run(
     api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    from src.core import tasks
-
     monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
     resp = await api_client.post(
         "/admin/cleanup-orphans?dry_run=false", headers=get_headers(),
@@ -120,7 +117,6 @@ async def test_artwork_report_uses_live_track_metadata(api_client: AsyncClient) 
 async def test_orphan_cleanup_respects_dry_run_age_and_missing_reference(
     api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    from src.core import tasks
     from src.db import get_session
 
     monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
@@ -154,7 +150,6 @@ async def test_orphan_cleanup_respects_dry_run_age_and_missing_reference(
 async def test_validate_invalid_tracks_updates_or_marks_missing(
     api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from src.core import tasks
     from src.db import get_session
 
     class NotFound(Exception):
@@ -534,3 +529,50 @@ async def test_metrics_include_retained_attempt_aggregates(api_client: AsyncClie
     assert row["success"] == 4
     assert row["fail"] == 1
     assert row["total"] == 5
+
+
+async def test_login_page_public_and_glance_redirects(api_client: AsyncClient) -> None:
+    login = await api_client.get("/login")
+    assert login.status_code == 200
+    assert "Daemon login" in login.text
+    assert "/auth/spotify/login" in login.text
+
+    glance = await api_client.get("/", follow_redirects=False)
+    assert glance.status_code == 303
+    assert glance.headers["location"].startswith("/login")
+
+
+async def test_cookie_login_glance_and_csrf_guard(
+    api_client: AsyncClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "src.core.tasks.refresh_spotify_token_if_expired",
+        lambda *a, **k: {"refreshed": False},
+    )
+    bad = await api_client.post(
+        "/auth/token", data={"token": "wrong", "next": "/"}, follow_redirects=False,
+    )
+    assert bad.status_code == 303
+    assert "error" in bad.headers["location"]
+
+    resp = await api_client.post(
+        "/auth/token", data={"token": TEST_TOKEN, "next": "/"}, follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert "session=" in set_cookie
+    assert "HttpOnly" in set_cookie
+
+    glance = await api_client.get("/")
+    assert glance.status_code == 200
+    assert "% complete" in glance.text
+    assert "Daily ops" in glance.text
+    assert "Re-login to Spotify" in glance.text
+
+    blocked = await api_client.post("/api/musicstream/sync")
+    assert blocked.status_code == 403
+
+    allowed = await api_client.post(
+        "/api/musicstream/sync", headers={"X-Requested-With": "fetch"},
+    )
+    assert allowed.status_code == 200

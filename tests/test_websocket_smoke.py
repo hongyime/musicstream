@@ -47,6 +47,7 @@ def _run_ws(subprotocols: list[str]) -> list[dict]:
 
 def test_ws_health_connects_with_bearer_auth(monkeypatch) -> None:
     monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    monkeypatch.setattr("src.core.config.DAEMON_API_TOKEN", "test-token")
     encoded = base64.urlsafe_b64encode(b"test-token").decode().rstrip("=")
     sent = _run_ws(["musicstream.v1", f"bearer.{encoded}"])
 
@@ -59,6 +60,7 @@ def test_ws_health_connects_with_bearer_auth(monkeypatch) -> None:
 
 def test_ws_health_rejects_missing_bearer_auth(monkeypatch) -> None:
     monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    monkeypatch.setattr("src.core.config.DAEMON_API_TOKEN", "test-token")
     sent = _run_ws(["musicstream.v1"])
 
     assert not any(m.get("type") == "websocket.accept" for m in sent), sent
@@ -67,6 +69,7 @@ def test_ws_health_rejects_missing_bearer_auth(monkeypatch) -> None:
 
 def test_ws_health_rejects_invalid_bearer_auth(monkeypatch) -> None:
     monkeypatch.setattr("src.daemon.DAEMON_API_TOKEN", "test-token")
+    monkeypatch.setattr("src.core.config.DAEMON_API_TOKEN", "test-token")
     encoded = base64.urlsafe_b64encode(b"wrong-token").decode().rstrip("=")
     sent = _run_ws(["musicstream.v1", f"bearer.{encoded}"])
 

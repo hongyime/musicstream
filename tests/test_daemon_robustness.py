@@ -144,18 +144,10 @@ def test_write_health_snapshot_creates_timeline_and_latest(daemon_module, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_spa_does_not_serve_paths_outside_static(daemon_module, tmp_path, monkeypatch):
-    static_dir = tmp_path / "static"
-    static_dir.mkdir()
-    index = static_dir / "index.html"
-    index.write_text("dashboard", encoding="utf-8")
-    secret = tmp_path / ".env"
-    secret.write_text("secret", encoding="utf-8")
-    monkeypatch.setattr(daemon_module, "static_path", static_dir)
+async def test_unknown_paths_do_not_serve_files(daemon_module):
+    response = await daemon_module.not_found("../.env")
 
-    response = await daemon_module.serve_spa("../.env")
-
-    assert response.path == index
+    assert response.status_code == 404
 
 
 @pytest.mark.asyncio
