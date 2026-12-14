@@ -36,14 +36,5 @@
     'sleep_interval_requests': 1,
     'socket_timeout': 30,
   })
-# ---
-# name: test_m3u_export_snapshot
-  '''
-  #EXTM3U
-  #EXTINF:210,Artist - Title
-  Y:/music/Artist/Album (2020)/01 - Title.mp3
-  #EXTINF:-1,Artist - Other
-  Y:/music/Artist/Album (2020)/02 - Other.mp3
-  
-  '''
+
 # ---

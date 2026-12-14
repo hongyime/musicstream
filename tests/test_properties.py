@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from src.discovery.m3u_export import _to_host_path, sanitize_playlist_name
 from src.ingestion.downloader import DownloadOrchestrator
 from src.ingestion.organiser import FileOrganiser
 from src.models import Track
@@ -24,21 +23,6 @@ def test_sanitize_never_emits_forbidden_and_bounded(name: str) -> None:
     assert not (_FORBIDDEN & set(out))
     assert not out.startswith((" ", ".")) and not out.endswith((" ", "."))
     assert _ORG._sanitize(out) == out  # idempotent
-
-
-@_settings
-@given(st.text())
-def test_sanitize_playlist_name_safe_and_nonempty(name: str) -> None:
-    out = sanitize_playlist_name(name)
-    assert out != ""
-    assert not (_FORBIDDEN & set(out))
-    assert not out.startswith((" ", ".")) and not out.endswith((" ", "."))
-
-
-@_settings
-@given(st.text())
-def test_to_host_path_returns_str(path: str) -> None:
-    assert isinstance(_to_host_path(path), str)
 
 
 @_settings

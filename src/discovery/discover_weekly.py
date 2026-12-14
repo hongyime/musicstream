@@ -118,7 +118,6 @@ class DiscoverWeekly:
 
         playlists = self.find_weekly_playlists()
         results = []
-        m3u_paths = []
         # One normalized index of the downloaded library for the whole run;
         # every playlist (LB and Spotify) matches against it.
         downloaded_lookup = self._downloaded_lookup(session)
@@ -126,8 +125,6 @@ class DiscoverWeekly:
         for meta in playlists:
             summary = self.process_playlist(session, meta, downloaded_lookup)
             results.append(summary)
-            if summary.get("m3u_path"):
-                m3u_paths.append(summary["m3u_path"])
 
         for meta in self.find_spotify_playlists():
             try:
@@ -138,11 +135,9 @@ class DiscoverWeekly:
                 )
                 continue
             results.append(summary)
-            if summary.get("m3u_path"):
-                m3u_paths.append(summary["m3u_path"])
 
         session.commit()
-        return {"playlists": results, "m3u_paths": m3u_paths}
+        return {"playlists": results}
 
     # ── Playlist discovery ────────────────────────────────────────────────────
 
@@ -252,11 +247,11 @@ class DiscoverWeekly:
         meta: dict,
         downloaded_lookup: Optional[DownloadedLookup] = None,
     ) -> dict:
-        """Scrape a Spotify discovery playlist and export its on-disk members."""
+        """Scrape a Spotify discovery playlist and resolve its members locally."""
         scraper = self._spotify()
         empty = {
             "name": meta.get("title"), "entries": 0, "resolved_local": 0,
-            "queued_missing": 0, "unresolved": 0, "m3u_path": None,
+            "queued_missing": 0, "unresolved": 0,
         }
         if scraper is None:
             return empty
@@ -284,24 +279,12 @@ class DiscoverWeekly:
             if local is not None:
                 resolved_members.append((local, item))
 
-        m3u_path = None
-        members_on_disk = [
-            (t.file_path, t.artist, t.title, t.duration_ms)
-            for t, _entry in resolved_members
-            if t.file_path and t.status == TrackStatus.DOWNLOADED.value
-        ]
-        if members_on_disk:
-            from src.discovery.m3u_export import export_playlist
-            out = export_playlist(meta["title"], members_on_disk)
-            m3u_path = str(out) if out else None
-
         summary = {
             "name": meta["title"],
             "entries": len(raw),
             "resolved_local": len(resolved_members),
             "queued_missing": max(0, len(raw) - len(resolved_members)),
             "unresolved": 0,
-            "m3u_path": m3u_path,
         }
         logger.info("[DISCOVER_WEEKLY] %s", summary)
         return summary
@@ -362,25 +345,12 @@ class DiscoverWeekly:
                 else:
                     unresolved_failures += 1
 
-        # Export portable m3u of everything already on disk (V8).
-        m3u_path = None
-        members_on_disk = [
-            (t.file_path, t.artist, t.title, t.duration_ms)
-            for t, _e in resolved_members
-            if t.file_path and t.status == TrackStatus.DOWNLOADED.value
-        ]
-        if members_on_disk:
-            from src.discovery.m3u_export import export_playlist
-            out = export_playlist(title, members_on_disk)
-            m3u_path = str(out) if out else None
-
         summary = {
             "name": title,
             "entries": len(tracks),
             "resolved_local": len(resolved_members),
             "queued_missing": queued_missing,
             "unresolved": unresolved_failures,
-            "m3u_path": m3u_path,
         }
         logger.info("[DISCOVER_WEEKLY] %s", summary)
         return summary
