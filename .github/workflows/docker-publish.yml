@@ -174,8 +174,8 @@ jobs:
           curl -fsS http://localhost:9079/health
           echo "Checking OpenAPI"
           curl -fsS http://localhost:9079/openapi.json >/dev/null
-          echo "Checking frontend"
-          curl -fsS http://localhost:9079/ >/dev/null
+          echo "Checking login page"
+          curl -fsS http://localhost:9079/login >/dev/null
           echo "Checking authenticated stats"
           curl -fsS --fail-with-body \
             -H "Authorization: Bearer smoke-token" \

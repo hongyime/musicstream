@@ -66,8 +66,6 @@ docker-compose.override.yaml
 
 
 mutants/
-frontend/test-results/
-frontend/playwright-report/
 
 # AI / editor dot directories (managed via sourcerepo)
 .*

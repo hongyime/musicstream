@@ -21,7 +21,6 @@ data/
 temp/
 
 # Frontend build artifacts (we build these in the Dockerfile)
-frontend/dist/
 static/
 
 # Environment and secrets

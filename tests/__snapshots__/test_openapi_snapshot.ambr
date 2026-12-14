@@ -165,6 +165,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -220,6 +236,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -263,6 +295,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -340,6 +388,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -383,6 +447,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -430,6 +510,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -473,6 +569,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -526,6 +638,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -572,6 +700,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -615,6 +759,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -664,6 +824,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -721,6 +897,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -764,6 +956,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -821,6 +1029,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -873,6 +1097,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1021,6 +1261,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1077,6 +1333,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1120,6 +1392,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1191,6 +1479,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1246,6 +1550,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1291,6 +1611,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1334,6 +1670,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1398,6 +1750,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1441,6 +1809,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1488,6 +1872,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1532,6 +1932,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1599,6 +2015,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1660,6 +2092,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1703,6 +2151,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1760,6 +2224,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1815,6 +2295,22 @@
                 'title': 'Authorization',
               }),
             }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
+              }),
+            }),
           ]),
           'responses': dict({
             '200': dict({
@@ -1859,6 +2355,22 @@
                   }),
                 ]),
                 'title': 'Authorization',
+              }),
+            }),
+            dict({
+              'in': 'cookie',
+              'name': 'session',
+              'required': False,
+              'schema': dict({
+                'anyOf': list([
+                  dict({
+                    'type': 'string',
+                  }),
+                  dict({
+                    'type': 'null',
+                  }),
+                ]),
+                'title': 'Session',
               }),
             }),
           ]),
@@ -1977,44 +2489,6 @@
             }),
           }),
           'summary': 'Spotify Login Post',
-        }),
-      }),
-      '/{full_path}': dict({
-        'get': dict({
-          'operationId': 'serve_spa__full_path__get',
-          'parameters': list([
-            dict({
-              'in': 'path',
-              'name': 'full_path',
-              'required': True,
-              'schema': dict({
-                'title': 'Full Path',
-                'type': 'string',
-              }),
-            }),
-          ]),
-          'responses': dict({
-            '200': dict({
-              'content': dict({
-                'application/json': dict({
-                  'schema': dict({
-                  }),
-                }),
-              }),
-              'description': 'Successful Response',
-            }),
-            '422': dict({
-              'content': dict({
-                'application/json': dict({
-                  'schema': dict({
-                    '$ref': '#/components/schemas/HTTPValidationError',
-                  }),
-                }),
-              }),
-              'description': 'Validation Error',
-            }),
-          }),
-          'summary': 'Serve Spa',
         }),
       }),
     }),

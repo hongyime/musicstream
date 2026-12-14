@@ -26,11 +26,6 @@ RULES = {
         "command": ["uvicorn", "src.daemon:app", "--host", "0.0.0.0", "--port", "9079",
                     "--reload", "--reload-dir", "/app/src", "--reload-dir", "/app/migrations"],
     },
-    "frontend": {
-        "paths": [("frontend", "/app/frontend")],
-        "ready": ["/app/frontend/src/App.tsx", "/app/frontend/index.html", "/app/frontend/vite.config.ts"],
-        "command": ["npm", "run", "dev", "--", "--host", "0.0.0.0"],
-    },
 }
 IGNORED_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
                 "vendor", "data", "logs", "backups", "credentials", "secrets"}
@@ -93,10 +88,6 @@ def synchronize_model(model: dict, seed: Path, root: Path) -> int:
             if volume["type"] == "bind":
                 if volume["target"] not in targets:
                     raise ValueError(f"Unreviewed bind mount in {name}; use a local checkout or review its source rule")
-                continue
-            # Sync excludes dependencies, so the image's node_modules remains
-            # visible without the anonymous shield required by a broad bind.
-            if volume["type"] == "volume" and not volume.get("source") and volume["target"] == "/app/frontend/node_modules":
                 continue
             volumes.append(volume)
         service["volumes"] = volumes

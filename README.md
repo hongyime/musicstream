@@ -247,8 +247,6 @@ docker compose --env-file .env.dev -f compose.dev.yaml build
 docker compose --env-file .env.dev -f compose.dev.yaml pull postgres
 # Daily use when the Docker host can access this checkout directly:
 docker compose --env-file .env.dev -f compose.dev.yaml up --no-build --pull never
-# After a dependency rebuild, refresh anonymous frontend dependency/cache volumes:
-docker compose --env-file .env.dev -f compose.dev.yaml up --no-build --pull never --renew-anon-volumes
 ~~~
 
 For an SMB checkout that Docker Desktop cannot bind-mount, run the source-sync
@@ -270,17 +268,17 @@ then watches edits directly in the checkout with Compose `sync`. It does not
 change source timestamps. Dependency manifests, dependency folders and private
 files are excluded from synchronization. It starts with `--no-build --pull never`
 and waits for all source files before launching the reloaders. The sync path
-uses the image's Node dependencies directly, without anonymous dependency volumes.
+uses the image's Python dependencies directly, without anonymous dependency volumes.
 
 Ctrl-C stops this development stack and its watcher, removes the temporary seed,
 and retains named development data volumes and reusable images. For a disposable
 test, add `--project musicstream-smoke-dev --discard-data` to remove that test
 project's volumes too. The launcher refuses an already existing project so it
 cannot tear down a dev session it did not create. The sync path was exercised
-with real SMB edits: backend and frontend responses changed while container IDs,
+with real SMB edits: backend responses changed while container IDs,
 image IDs and start times stayed unchanged; the test restored the source files.
 
-The API is at http://localhost:9079 and the Vite UI at http://localhost:5173. Background acquisition is disabled with SKIP_BACKGROUND_STARTUP; the development API uses DAEMON_DEV_NOAUTH only on a loopback host port. Dev PostgreSQL, media, and working data use separate named volumes. Source mounts cover src and frontend; no production media/session mounts are inherited.
+The API and minimal glance/ops pages are at http://localhost:9079 (log in at /login). Background acquisition is disabled with SKIP_BACKGROUND_STARTUP; the development API uses DAEMON_DEV_NOAUTH only on a loopback host port. Dev PostgreSQL, media, and working data use separate named volumes. Source mounts cover src; no production media/session mounts are inherited.
 
 The production Compose stack binds daemon port 9079 to `127.0.0.1` by default.
 All operational data routes require `DAEMON_API_TOKEN`; only `/health` and
@@ -290,7 +288,7 @@ enabled—do not publish the daemon port directly to the network.
 
 Reload restarts application processes without rebuilding images or recreating
 containers. Polling is enabled for SMB/Windows mounts. Python dependencies stay
-outside source mounts; anonymous Node dependency volumes shield node_modules.
+outside source mounts.
 The dependency-refresh command does not delete named database/data volumes.
 
 Production builds run in GitHub Actions and publish to GHCR. Local development
