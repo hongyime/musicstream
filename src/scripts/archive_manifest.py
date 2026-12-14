@@ -246,8 +246,9 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     if session_factory is None:
-        from src.db import get_session
+        from src.db import get_session, init_db
 
+        init_db()
         session_factory = get_session
     root = Path(media_root) if media_root is not None else MEDIA_DIR
 
