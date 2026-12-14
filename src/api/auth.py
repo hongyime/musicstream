@@ -5,14 +5,16 @@ Behaviour:
   - DAEMON_API_TOKEN unset     -> fail closed: 503 on protected routes.
   - Bearer header              -> curl/CLI path, unchanged semantics.
   - `session` cookie           -> browser path set by POST /auth/token.
-    The cookie value IS the daemon token (HttpOnly: JS cannot read it;
-    rotating DAEMON_API_TOKEN invalidates every cookie at once).
+    Cookie value is an HMAC-signed expiry (raw token never stored in the
+    browser); rotating DAEMON_API_TOKEN invalidates every cookie at once.
     Cookie-authenticated mutations additionally require the custom
     header `X-Requested-With: fetch`, which cross-site forms cannot set
     (CSRF marker; SameSite=Lax is the second layer).
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import secrets as _secrets
 import time
@@ -38,6 +40,30 @@ def _dev_noauth() -> bool:
     return os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on")
 
 
+def make_session_cookie_value() -> str:
+    """Signed expiring cookie value; the raw token never leaves the server."""
+    token = _api_token() or ""
+    exp = int(time.time()) + SESSION_MAX_AGE_S
+    sig = hmac.new(token.encode(), str(exp).encode(), hashlib.sha256).hexdigest()
+    return f"{exp}:{sig}"
+
+
+def session_cookie_valid(value: Optional[str]) -> bool:
+    """Stateless HMAC check; valid on every uvicorn worker."""
+    token = _api_token()
+    if not value or not token or ":" not in value:
+        return False
+    exp_str, sig = value.split(":", 1)
+    try:
+        exp = int(exp_str)
+    except ValueError:
+        return False
+    if exp < int(time.time()):
+        return False
+    expected = hmac.new(token.encode(), exp_str.encode(), hashlib.sha256).hexdigest()
+    return _secrets.compare_digest(sig, expected)
+
+
 def _token_matches(presented: Optional[str]) -> bool:
     token = _api_token()
     return bool(presented and token and _secrets.compare_digest(presented, token))
@@ -60,7 +86,7 @@ def request_is_authenticated(request: Request) -> bool:
         return False
     if _token_matches(_bearer_token(request.headers.get("authorization"))):
         return True
-    return _token_matches(request.cookies.get(SESSION_COOKIE))
+    return session_cookie_valid(request.cookies.get(SESSION_COOKIE))
 
 
 def check_login_rate_limit(client_ip: str) -> bool:
@@ -97,7 +123,7 @@ def require_auth(
             raise HTTPException(status_code=403, detail="Invalid token")
         return
     if session is not None:
-        if not _token_matches(session):
+        if not session_cookie_valid(session):
             raise HTTPException(status_code=403, detail="Invalid token")
         if request.method not in ("GET", "HEAD", "OPTIONS"):
             if request.headers.get("x-requested-with") != "fetch":
@@ -115,7 +141,7 @@ def websocket_has_valid_token(websocket: WebSocket) -> bool:
     token = _api_token()
     if not token:
         return False
-    if _token_matches(_session_cookie_value(websocket.headers.get("cookie", ""))):
+    if session_cookie_valid(_session_cookie_value(websocket.headers.get("cookie", ""))):
         return True
 
     import base64

@@ -517,6 +517,7 @@ from src.api.auth import (  # noqa: E402
     SESSION_MAX_AGE_S,
     check_login_rate_limit,
     record_login_attempt,
+    make_session_cookie_value,
     request_is_authenticated,
     require_auth,
     websocket_has_valid_token,
@@ -2038,7 +2039,12 @@ async def login_token(request: Request):
         params = _up2.parse_qs((await request.body()).decode("utf-8", "replace"))
         token = (params.get("token") or [""])[0]
         next_path = (params.get("next") or ["/"])[0]
-    if not (next_path.startswith("/") and not next_path.startswith("//")):
+    parsed_next = _up.urlparse(next_path)
+    if (
+        parsed_next.scheme or parsed_next.netloc
+        or not next_path.startswith("/") or next_path.startswith("//")
+        or "\\" in next_path
+    ):
         next_path = "/"
     if not _secrets.compare_digest(token, DAEMON_API_TOKEN):
         if is_json:
@@ -2049,7 +2055,7 @@ async def login_token(request: Request):
         )
     resp = RedirectResponse(next_path, status_code=303)
     resp.set_cookie(
-        SESSION_COOKIE, DAEMON_API_TOKEN,
+        SESSION_COOKIE, make_session_cookie_value(),
         httponly=True, samesite="lax", path="/", max_age=SESSION_MAX_AGE_S,
     )
     return resp
@@ -2099,6 +2105,6 @@ async def glance(request: Request):
     )
 
 
-@app.get("/{full_path:path}", include_in_schema=False)
+@app.get("/{full_path:path}")
 async def not_found(full_path: str):
     return JSONResponse({"error": "Not found. Minimal pages: / and /login"}, status_code=404)

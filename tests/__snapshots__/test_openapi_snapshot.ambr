@@ -2491,6 +2491,44 @@
           'summary': 'Spotify Login Post',
         }),
       }),
+      '/{full_path}': dict({
+        'get': dict({
+          'operationId': 'not_found__full_path__get',
+          'parameters': list([
+            dict({
+              'in': 'path',
+              'name': 'full_path',
+              'required': True,
+              'schema': dict({
+                'title': 'Full Path',
+                'type': 'string',
+              }),
+            }),
+          ]),
+          'responses': dict({
+            '200': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                  }),
+                }),
+              }),
+              'description': 'Successful Response',
+            }),
+            '422': dict({
+              'content': dict({
+                'application/json': dict({
+                  'schema': dict({
+                    '$ref': '#/components/schemas/HTTPValidationError',
+                  }),
+                }),
+              }),
+              'description': 'Validation Error',
+            }),
+          }),
+          'summary': 'Not Found',
+        }),
+      }),
     }),
   })
 # ---
