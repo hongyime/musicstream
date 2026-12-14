@@ -195,3 +195,5 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-14 Split tasks.py into src/core/jobs/* behind a re-export facade and extracted scheduler registration; enables a standalone scheduler process without changing daemon call sites.
 - 2026-12-14 Split cron into standalone scheduler process behind a PG advisory lock so uvicorn can run >1 worker on one host; PG chosen over Redis because the topology is single-host by Bryan decision.
 - 2026-12-14 Replaced SPA serving with server-rendered glance/ops/login pages and HttpOnly cookie auth; cookie chosen over localStorage because JS-readable tokens are exfiltratable while loopback HTTP makes Secure cookies unusable, so SameSite=Lax + CSRF header carry the defence.
+- 2026-12-14 Deleted React frontend + built static/; server-rendered pages removed the Node build entirely, and the committed static/ duplicate existed only to serve that SPA.
+- 2026-12-14 Split downloader into claims/librespot-session/tier mixins behind the DownloadOrchestrator facade; mixins chosen over a rewrite because ~90 tests patch tier internals and the facade keeps their patch targets stable.

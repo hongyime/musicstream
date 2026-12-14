@@ -35,6 +35,7 @@ from src.ingestion.downloader import (  # noqa: E402
     _yt_dlp_extractor_args,
 )
 from src.ingestion import tier_errors as te  # noqa: E402
+from src.ingestion.tiers import ytdlp as ytdlp_tier  # noqa: E402
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -280,7 +281,6 @@ class TestBuildMp3Opts:
         }
 
     def test_tier4_flat_search_uses_configured_po_token_provider(self, monkeypatch):
-        from src.ingestion import downloader as downloader_module
 
         monkeypatch.setenv("YTDLP_POT_PROVIDER_URL", "http://pot.test:4416")
         orch = self.orch
@@ -307,7 +307,7 @@ class TestBuildMp3Opts:
             def extract_info(self, *_args, **_kwargs):
                 return {"entries": []}
 
-        with patch.object(downloader_module.yt_dlp, "YoutubeDL", FakeYoutubeDL):
+        with patch.object(ytdlp_tier.yt_dlp, "YoutubeDL", FakeYoutubeDL):
             assert orch._tier4_ytdlp_youtube(track) is None
 
         assert len(captured) == 2
@@ -1004,7 +1004,7 @@ class TestProperty2PreservationYouTubeDownloads:
                     raise RuntimeError("YouTube bot challenge")
                 return {"id": "anonymous-retry"}
 
-        monkeypatch.setattr(downloader_module.yt_dlp, "YoutubeDL", FakeYoutubeDL)
+        monkeypatch.setattr(ytdlp_tier.yt_dlp, "YoutubeDL", FakeYoutubeDL)
         result = orch._run_ytdlp_with_cookie_fallback(
             options, lambda ydl: ydl.extract_info("https://www.youtube.com/watch?v=test")
         )
@@ -1163,32 +1163,29 @@ class TestTier0FailureReasons:
         return orch
 
     def test_not_available(self, session):
-        import src.ingestion.downloader as dl
         from src.ingestion import tier_errors
         track = _make_track(session, "spotify:track:t0_unavail")
         orch = self._orch()
-        with patch.object(dl, "LIBRESPOT_AVAILABLE", False):
+        with patch("src.ingestion.tiers.librespot.LIBRESPOT_AVAILABLE", False):
             assert orch._tier0_librespot(track) is None
         assert orch._fail_tls.fail_reason == tier_errors.NOT_AVAILABLE
 
     def test_no_source_id(self, session):
-        import src.ingestion.downloader as dl
         from src.ingestion import tier_errors
         track = _make_track(session, "spotify:track:t0_noid")
         orch = self._orch()
-        with patch.object(dl, "LIBRESPOT_AVAILABLE", True):
+        with patch("src.ingestion.tiers.librespot.LIBRESPOT_AVAILABLE", True):
             assert orch._tier0_librespot(track) is None
         assert orch._fail_tls.fail_reason == tier_errors.NO_SOURCE_ID
 
     def test_region_unavailable(self, session):
-        import src.ingestion.downloader as dl
         from src.ingestion import tier_errors
         track = _make_track(session, "spotify:track:t0_region")
         track.spotify_id = "abc"
         session.flush()
         orch = self._orch()
-        with patch.object(dl, "LIBRESPOT_AVAILABLE", True), \
-             patch.object(dl, "_get_librespot_session",
+        with patch("src.ingestion.tiers.librespot.LIBRESPOT_AVAILABLE", True), \
+             patch("src.ingestion.tiers.librespot._get_librespot_session",
                           side_effect=RuntimeError("Cannot get alternative track")):
             assert orch._tier0_librespot(track) is None
         assert orch._fail_tls.fail_reason == tier_errors.REGION_UNAVAIL
@@ -1377,7 +1374,7 @@ class TestTier2CandidateSelection:
         }
         orch, ytm = self._orchestrator(tmp_path, results)
 
-        with patch("src.ingestion.downloader.YTMusic", return_value=ytm):
+        with patch("src.ingestion.tiers.ytdlp.YTMusic", return_value=ytm):
             assert orch._tier2_ytdlp_ytm(track) is None
 
         assert orch.downloads == []
@@ -1399,7 +1396,7 @@ class TestTier2CandidateSelection:
         }
         orch, ytm = self._orchestrator(tmp_path, results)
 
-        with patch("src.ingestion.downloader.YTMusic", return_value=ytm):
+        with patch("src.ingestion.tiers.ytdlp.YTMusic", return_value=ytm):
             assert orch._tier2_ytdlp_ytm(track) is None
 
         assert len(orch.downloads) == 2, "tier must stop after the mismatch cap"
@@ -1515,7 +1512,7 @@ class TestPreDownloadDurationFilter:
 
         orch2 = self._orchestrator(tmp_path, video_duration=7200)
         with caplog.at_level(logging.WARNING), \
-             patch("src.ingestion.downloader.YTMusic", return_value=ytm):
+             patch("src.ingestion.tiers.ytdlp.YTMusic", return_value=ytm):
             assert orch2._tier2_ytdlp_ytm(track) is None
         assert orch2.bytes_downloaded == 0, "Tier 2 must not download a 7200s video for a 180s track"
         assert orch2.download_calls == _MAX_CANDIDATE_DURATION_REJECTIONS
