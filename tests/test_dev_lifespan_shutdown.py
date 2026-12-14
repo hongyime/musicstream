@@ -32,7 +32,7 @@ class DevLifespanShutdownTests(unittest.TestCase):
         drain = mock.Mock(return_value=0, side_effect=RuntimeError("fixture drain failed") if drain_error else None)
         dump = mock.Mock()
         logger = mock.Mock()
-        namespace = {"scheduler": scheduler, "tasks": types.SimpleNamespace(reset_orphaned_downloads=drain), "_tracemalloc_dump": dump, "logger": logger}
+        namespace = {"scheduler": scheduler, "tasks": types.SimpleNamespace(reset_orphaned_downloads=drain), "_tracemalloc_dump": dump, "logger": logger, "_startup_lock_conn": None}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[cleanup], type_ignores=[])), str(source), "exec"), namespace)
         return namespace["cleanup"], drain, dump, logger
 

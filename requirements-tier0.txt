@@ -1,0 +1,11 @@
+# Tier0 librespot runtime deps (T5.2 sidecar only; daemon image excludes these).
+# librespot 0.0.10 pins protobuf==3.20.1 (PYSEC-2026-899/-1805/-1806), so it is
+# installed with --no-deps from requirements-nodeps.txt and its runtime deps
+# are pinned here. Its old generated _pb2 modules need the pure-Python
+# backend: PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python (tier0 Docker stage).
+protobuf==6.33.5
+defusedxml==0.7.1
+pycryptodomex==3.24.2
+PyOgg==0.6.14a1
+websocket-client==1.9.2
+zeroconf==0.154.0

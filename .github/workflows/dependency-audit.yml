@@ -1,8 +1,8 @@
 name: Dependency Audit
 
 # Blocking vulnerability scan on top of Dependabot + dependency-review.
-# pip-audit checks Python pins against the advisory DB; npm audit checks the
-# lockfile. Both fail on moderate+ findings.
+# pip-audit checks Python pins against the advisory DB and fails on
+# moderate+ findings.
 
 on:
   pull_request:
@@ -10,16 +10,12 @@ on:
     paths:
       - "requirements.txt"
       - "requirements-nodeps.txt"
-      - "frontend/package.json"
-      - "frontend/package-lock.json"
       - ".github/workflows/dependency-audit.yml"
   push:
     branches: [main, master]
     paths:
       - "requirements.txt"
       - "requirements-nodeps.txt"
-      - "frontend/package.json"
-      - "frontend/package-lock.json"
   schedule:
     - cron: "41 10 * * 1" # Weekly Monday; staggered with other security jobs.
   workflow_dispatch:
@@ -45,22 +41,7 @@ jobs:
           # Audit what is actually installed: `pip-audit -r` would resolve
           # librespot's declared protobuf==3.20.1 pin, which is overridden.
           python -m pip install --upgrade pip pip-audit
-          pip install -r requirements.txt
+          pip install -r requirements.txt -r requirements-tier0.txt
           pip install --no-deps -r requirements-nodeps.txt
           pip-audit --strict
 
-  npm-audit:
-    name: npm audit
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "lts/*"
-
-      - name: npm audit
-        working-directory: frontend
-        run: npm audit --audit-level=moderate

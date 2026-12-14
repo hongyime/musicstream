@@ -144,18 +144,10 @@ def test_write_health_snapshot_creates_timeline_and_latest(daemon_module, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_spa_does_not_serve_paths_outside_static(daemon_module, tmp_path, monkeypatch):
-    static_dir = tmp_path / "static"
-    static_dir.mkdir()
-    index = static_dir / "index.html"
-    index.write_text("dashboard", encoding="utf-8")
-    secret = tmp_path / ".env"
-    secret.write_text("secret", encoding="utf-8")
-    monkeypatch.setattr(daemon_module, "static_path", static_dir)
+async def test_unknown_paths_do_not_serve_files(daemon_module):
+    response = await daemon_module.not_found("../.env")
 
-    response = await daemon_module.serve_spa("../.env")
-
-    assert response.path == index
+    assert response.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -276,10 +268,9 @@ def test_build_deep_health_payload_reports_media_and_spotify_auth_failures(
 def test_download_progress_alerts_after_two_stale_checks(daemon_module, monkeypatch, tmp_path):
     tasks = daemon_module.tasks
     state_path = tmp_path / "download_progress_alert_state.json"
-    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr("src.core.jobs.pipeline._download_progress_alert_state_path", lambda: state_path)
     monkeypatch.setattr(
-        tasks,
-        "get_download_liveness",
+        "src.core.jobs.pipeline.get_download_liveness",
         lambda **_kwargs: {
             "downloads_disabled": False,
             "pending": 25,
@@ -343,8 +334,8 @@ def test_download_progress_monitor_ignores_ineligible_queue(
     tasks = daemon_module.tasks
     state_path = tmp_path / "download_progress_alert_state.json"
     state_path.write_text(json.dumps({"stale_checks": 1, "alerted": False}))
-    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
-    monkeypatch.setattr(tasks, "get_download_liveness", lambda **_kwargs: liveness)
+    monkeypatch.setattr("src.core.jobs.pipeline._download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr("src.core.jobs.pipeline.get_download_liveness", lambda **_kwargs: liveness)
     notify = MagicMock()
     monkeypatch.setattr("src.services.notify.notify_failure", notify)
 

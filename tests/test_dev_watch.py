@@ -16,8 +16,7 @@ SPEC.loader.exec_module(WATCH)
 
 class WatchTests(unittest.TestCase):
     def fixture(self, root):
-        for relative in ["src/daemon.py", "src/nested/module.py", "migrations/env.py", "alembic.ini",
-                         "frontend/src/App.tsx", "frontend/index.html", "frontend/vite.config.ts"]:
+        for relative in ["src/daemon.py", "src/nested/module.py", "migrations/env.py", "alembic.ini"]:
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("synthetic fixture\n", encoding="utf-8")
@@ -25,9 +24,6 @@ class WatchTests(unittest.TestCase):
             "daemon": {"image": "daemon-dev:local", "build": {"context": str(root)},
                        "volumes": [{"type": "bind", "source": str(root / "src"), "target": "/app/src"},
                                    {"type": "volume", "source": "data", "target": "/app/data"}]},
-            "frontend": {"image": "frontend-dev:local", "build": {"context": str(root)},
-                         "volumes": [{"type": "bind", "source": str(root / "frontend"), "target": "/app/frontend"},
-                                     {"type": "volume", "target": "/app/frontend/node_modules"}]},
             "postgres": {"image": "postgres:16-alpine"}}, "volumes": {"data": {}}}
 
     def test_seed_never_reads_protected_or_dependency_files_and_preserves_mtime(self):
@@ -35,13 +31,13 @@ class WatchTests(unittest.TestCase):
             root = Path(directory) / "checkout"
             root.mkdir()
             self.fixture(root)
-            excluded = ["frontend/.ENV.local", "frontend/MySecrets.json", "frontend/Private.KEY",
-                        "frontend/package.json", "frontend/node_modules/dependency.js"]
+            excluded = ["src/.ENV.local", "src/MySecrets.json", "src/Private.KEY",
+                        "src/package.json", "src/node_modules/dependency.js"]
             for name in excluded:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("inert exclusion fixture", encoding="utf-8")
-            source = root / "frontend/src/App.tsx"
+            source = root / "src/daemon.py"
             before = source.stat().st_mtime_ns
             original = Path.read_bytes
             def guarded_read(path):
@@ -49,10 +45,10 @@ class WatchTests(unittest.TestCase):
                 return original(path)
             seed = Path(directory) / "seed"
             with mock.patch.object(Path, "read_bytes", guarded_read):
-                WATCH.seed_source(root / "frontend", seed, root)
+                WATCH.seed_source(root / "src", seed, root)
             self.assertEqual(source.stat().st_mtime_ns, before)
             self.assertEqual(sorted(p.relative_to(seed).as_posix() for p in seed.rglob("*") if p.is_file()),
-                             ["index.html", "src/App.tsx", "vite.config.ts"])
+                             ["daemon.py", "nested/module.py"])
 
     def test_live_ignore_patterns_cover_mixed_case_protected_names(self):
         for name in ["nested/.ENV.local", "nested/MySecrets.json", "nested/Private.KEY",
@@ -66,14 +62,13 @@ class WatchTests(unittest.TestCase):
             root.mkdir()
             model = self.fixture(root)
             count = WATCH.synchronize_model(model, Path(directory) / "seed", root)
-            self.assertEqual(count, 7)
+            self.assertEqual(count, 4)
             self.assertEqual(model["services"]["daemon"]["volumes"],
                              [{"type": "volume", "source": "data", "target": "/app/data"}])
             self.assertIn("test -f /app/src/nested/module.py", model["services"]["daemon"]["command"][2])
             self.assertTrue(all(rule["action"] == "sync" for name in WATCH.RULES
                                 for rule in model["services"][name]["develop"]["watch"]))
             self.assertEqual(model["services"]["postgres"], {"image": "postgres:16-alpine"})
-            self.assertEqual(model["services"]["frontend"]["volumes"], [])
 
     def test_unreviewed_host_data_mount_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:

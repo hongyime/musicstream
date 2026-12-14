@@ -175,7 +175,7 @@ def test_refresh_spotify_token_if_expired_uses_expired_threshold(monkeypatch):
         return {"present": True, "hours_left": 1.0, "degraded": False, "refreshed": True}
 
     monkeypatch.setattr("src.ingestion.spotify_auth.probe_token", fake_probe_token)
-    monkeypatch.setattr("src.core.tasks._default_token_refresher", lambda: True)
+    monkeypatch.setattr("src.core.jobs.token._default_token_refresher", lambda: True)
     from src.core.tasks import refresh_spotify_token_if_expired
 
     result = refresh_spotify_token_if_expired()
@@ -218,7 +218,7 @@ def test_spotify_incremental_sync_refreshes_before_client_init(monkeypatch):
 
     monkeypatch.setattr("src.utils.wait_for_internet", lambda: events.append("internet"))
     monkeypatch.setattr(
-        "src.core.tasks.refresh_spotify_token_if_expired",
+        "src.core.jobs.token.refresh_spotify_token_if_expired",
         lambda max_age_hours=0: events.append(("refresh", max_age_hours)) or {"degraded": False, "refreshed": False},
     )
     monkeypatch.setattr("src.db.get_session", lambda: _Session())
@@ -238,7 +238,7 @@ def test_spotify_incremental_sync_skips_when_another_spotify_task_is_active(monk
     try:
         monkeypatch.setattr("src.utils.wait_for_internet", lambda: events.append("internet"))
         monkeypatch.setattr(
-            "src.core.tasks.refresh_spotify_token_if_expired",
+            "src.core.jobs.token.refresh_spotify_token_if_expired",
             lambda max_age_hours=0: events.append(("refresh", max_age_hours)),
         )
 

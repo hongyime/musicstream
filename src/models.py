@@ -358,6 +358,27 @@ class RunTrackOutcome(Base):
         )
 
 
+class ManualJob(Base):
+    """Persisted manual/background job record (migration 0017, T2).
+
+    The daemon keeps a live in-memory mirror for asyncio task handles;
+    this row is the cross-worker source of truth for /jobs listings so a
+    job started on one uvicorn worker is visible on every worker.
+    """
+
+    __tablename__ = "manual_jobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    job_id: Mapped[str] = mapped_column(String, unique=True, nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    result_json: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    error: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ListenHistorySyncRun(Base):
     """Persisted progress for an explicit ListenBrainz history import."""
 

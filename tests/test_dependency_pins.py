@@ -22,20 +22,21 @@ def _pins(path: Path) -> dict[str, str]:
 
 
 def test_protobuf_pinned_to_patched_release() -> None:
-    pins = _pins(ROOT / "requirements.txt")
+    pins = _pins(ROOT / "requirements-tier0.txt")
     assert pins.get("protobuf") == "6.33.5"
     assert "librespot" not in pins, "librespot must be installed --no-deps, not resolved"
+    assert "protobuf" not in _pins(ROOT / "requirements.txt"), "daemon image must not carry the Tier0 protobuf stack"
 
 
 def test_librespot_installed_without_deps_with_its_runtime_deps_pinned() -> None:
     nodeps = _pins(ROOT / "requirements-nodeps.txt")
     assert nodeps == {"librespot": "0.0.10"}
-    pins = _pins(ROOT / "requirements.txt")
+    pins = _pins(ROOT / "requirements-tier0.txt")
     for dep in ("defusedxml", "pycryptodomex", "pyogg", "websocket-client", "zeroconf"):
         assert dep in pins, f"librespot runtime dep {dep} not pinned"
 
 
-def test_daemon_image_installs_nodeps_and_uses_pure_python_protobuf() -> None:
+def test_tier0_image_installs_nodeps_and_uses_pure_python_protobuf() -> None:
     dockerfile = (ROOT / "Dockerfile.daemon").read_text()
     assert "pip install --no-cache-dir --no-deps -r requirements-nodeps.txt" in dockerfile
     assert "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python" in dockerfile

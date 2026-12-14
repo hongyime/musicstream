@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Generator, Optional
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -108,6 +109,8 @@ def get_session() -> Generator[Session, None, None]:
         yield session
         session.commit()
     except Exception:
+        # Broad by design (T7 allowlist): rollback must cover every failure
+        # mode of the with-block; the exception always re-raises.
         session.rollback()
         raise
     finally:
@@ -136,6 +139,8 @@ def run_migrations() -> None:
         alembic_command.upgrade(alembic_cfg, "head")
         logger.info("Alembic migrations completed successfully.")
     except Exception as exc:
+        # Broad by design (T7 allowlist): any migration failure surfaces as
+        # DatabaseError; narrowing would leak raw alembic/driver types.
         logger.error("Alembic migration failed: %s", exc)
         raise DatabaseError(f"Migration failed: {exc}") from exc
 
@@ -162,7 +167,7 @@ def wait_for_db(max_retries: int = 5, backoff_s: float = 5.0) -> Engine:
                 conn.execute(text("SELECT 1"))
             logger.info("Database connection established (attempt %d/%d).", attempt, max_retries)
             return engine
-        except Exception as exc:
+        except (SQLAlchemyError, OSError, RuntimeError) as exc:
             logger.warning(
                 "Database not ready (attempt %d/%d): %s",
                 attempt,

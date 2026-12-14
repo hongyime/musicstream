@@ -58,9 +58,9 @@ Before normal queue processing after a daemon image release:
 3. Review one complete pipeline pass in daemon logs and `daemon_runs`. Pass only when the pass stayed within five tracks, every attempted canary track downloaded successfully, no canary claim remains stuck, and daemon health is good. If fewer than five tracks were eligible, keep the cap and complete a later canary pass before approving.
 4. Only after an explicit operator pass, set `DOWNLOAD_PIPELINE_MAX_TRACKS=0` and recreate the daemon again. Zero removes the track-count cap; the three-hour time limit remains. If the canary fails or is inconclusive, leave the cap at five and investigate before continuing.
 
-### Resource-aware frontend validation
+### Minimal pages validation
 
-Vitest is capped at two workers in `frontend/vitest.config.ts`. Run `cd frontend && npm test` as an isolated check; on the constrained host, do not overlap it with the full backend test suite or a heavy image build. CI keeps frontend checks on a GitHub-hosted runner, with lint, tests, and build executed sequentially in the frontend-only workflow.
+The dashboard is server-rendered (`src/api/pages.py`); there is no frontend build. Page behaviour (login redirect, cookie, CSRF guard, ops grid) is covered by `tests/test_integration_endpoints.py` - run the backend suite only.
 
 ---
 
@@ -450,8 +450,8 @@ These issues have caused production failures in the past. Verify each one:
    - Fix: Ensure `DATABASE_URL=postgresql+psycopg2://...` in docker-compose.yml
    - Symptom: `ModuleNotFoundError: No module named 'psycopg'`
 
-3. **Multiple uvicorn workers** — Breaks scheduler singleton and librespot session
-   - Fix: Ensure `--workers 1` in Dockerfile.daemon or docker-entrypoint.sh
+3. **Multiple uvicorn workers without external scheduler** — Duplicate cron jobs
+   - Fix: Prod runs `--workers 2` with `SCHEDULER_EXTERNAL=1` on the daemon and the standalone `scheduler` service (T2). Ensure both are up; the scheduler holds a PG advisory lock.
    - Symptom: Duplicate cron jobs, Spotify account lockouts
 
 4. **Missing `.musicstream-ready` marker** — Daemon rejects `/media` mount
@@ -461,3 +461,7 @@ These issues have caused production failures in the past. Verify each one:
 5. **Chrome not signed into YouTube** — Cookie sync finds no cookies
    - Fix: Open `musicstream-youtube-chrome.service` Chrome window and sign in
    - Symptom: `No YouTube/Google cookies found in the configured CDP browser`
+
+## Memory limits (T9, 2026-12-14)
+
+Caps are sized from recorded peaks in `.agents/STATE.md` history (daemon RSS 754 MiB at the old 1 GiB cap before the raise to 2 GiB; Postgres self-OOMed at 128M/256M/512M as the library grew to ~450k tracks). Current caps: daemon 2048M, scheduler 2048M (it now runs the download pipeline), tier0 1024M, postgres 1G. Re-profile before changing: set `TRACEMALLOC_ENABLED=1` for a soak week and read `logs/tracemalloc.jsonl`, or watch `docker stats` during a full pipeline pass. The pending-sweep partial index (`ix_tracks_pending_id`, migration 0018) removed the sort over the pending set that contributed to Postgres memory pressure.

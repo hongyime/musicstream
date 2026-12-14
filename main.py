@@ -323,12 +323,18 @@ def cmd_daemon(_args: argparse.Namespace) -> None:
         import uvicorn
         # Lifespan handler in src.daemon will run the startup_sequence on
         # the event loop — no extra thread needed.
+        _workers = int(os.environ.get("UVICORN_WORKERS", "1"))
+        if _workers > 1:
+            # Multi-worker requires the external scheduler (see T2);
+            # a second in-process scheduler would double-fire every cron.
+            os.environ.setdefault("SCHEDULER_EXTERNAL", "1")
         uvicorn.run(
             "src.daemon:app",
             host="0.0.0.0",
             port=int(os.environ.get("DAEMON_PORT", "9079")),
             log_level="info",
             access_log=True,
+            workers=_workers,
         )
     except Exception:
         logger.exception("Daemon failed to start")

@@ -19,20 +19,26 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, Depends, Header
-from fastapi.responses import JSONResponse, FileResponse, RedirectResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import FastAPI, Request, HTTPException, WebSocket, WebSocketDisconnect, Depends
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from apscheduler.schedulers.background import BackgroundScheduler
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyOAuth, SpotifyPKCE
 
+from src.core.scheduler import (
+    SCHEDULER_ADVISORY_LOCK_KEY,
+    STARTUP_ADVISORY_LOCK_KEY,
+    advisory_lock_is_held,
+    register_jobs,
+    try_acquire_advisory_lock,
+)
 from src.schemas.responses import ApiResponse, TrackStats
 from src.rate_limiter import get_adaptive_provider_limiter
 from src.ws.manager import manager
 from src.core.config import (
     LOG_DIR, TIMEZONE, SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET,
     SPOTIFY_TOKEN_CACHE, SPOTIFY_HTTP_TIMEOUT_SECONDS, DAEMON_API_TOKEN,
-    ORPHAN_INVENTORY_INTERVAL_DAYS, MEDIA_DIR,
+    MEDIA_DIR,
 )
 import src.core.tasks as tasks
 
@@ -195,6 +201,7 @@ scheduler = BackgroundScheduler(timezone=TIMEZONE)
 _start_time = time.time()
 _background_tasks: set = set()  # Strong refs to fire-and-forget tasks; asyncio only holds weakrefs and will GC unsupervised tasks mid-flight.
 _manual_jobs: dict[str, dict[str, Any]] = {}
+_startup_lock_conn: Any = None  # held for process lifetime when leader (T2)
 _listen_history_sync_lock = threading.Lock()
 _active_listen_history_runs: set[int] = set()
 _tracemalloc_dump_lock = threading.Lock()
@@ -303,7 +310,10 @@ async def lifespan(app: FastAPI):
         from src.db import init_db, run_migrations, wait_for_db
         engine = wait_for_db()
         init_db(engine=engine)
-        run_migrations()
+        if _scheduler_external():
+            logger.info("External scheduler owns migrations; skipping in daemon lifespan.")
+        else:
+            run_migrations()
         recovered = tasks.reconcile_download_intents()
         if recovered:
             logger.warning("Recovered %d interrupted download move(s).", recovered)
@@ -348,6 +358,11 @@ async def lifespan(app: FastAPI):
         pass
     if scheduler.running:
         scheduler.shutdown()
+    try:
+        if _startup_lock_conn is not None:
+            _startup_lock_conn.close()
+    except Exception as exc:  # noqa: BLE001 - shutdown must not raise
+        logger.warning("Could not release startup lock: %s", exc)
 
 async def _background_startup():
     """Run the 9-step startup sequence in the background."""
@@ -372,24 +387,32 @@ async def _background_startup():
         # forever. --workers 1 guarantees no download worker survives a process
         # restart, so at boot we safely reset ALL 'downloading' rows to 'pending'
         # (no leaky 30-min heuristic). Must run before any sweep this boot.
-        reset_n = await asyncio.to_thread(tasks.reset_orphaned_downloads, True)
+        global _startup_lock_conn
+        _startup_lock_conn = try_acquire_advisory_lock(STARTUP_ADVISORY_LOCK_KEY)
+        _is_leader = _startup_lock_conn is not None
+        logger.info("Startup leader lock: %s", "acquired" if _is_leader else "held by another worker")
+        reset_n = await asyncio.to_thread(tasks.reset_orphaned_downloads, _is_leader)
         logger.info("Boot orphan-reset: %d stranded DOWNLOADING row(s) -> PENDING", reset_n)
 
-        logger.info("Step 3/9: Starting APScheduler...")
-        _register_scheduler_jobs()
-        scheduler.start()
+        if _scheduler_external():
+            logger.info("Step 3/9: APScheduler external (SCHEDULER_EXTERNAL); scheduler process owns cron jobs.")
+        else:
+            logger.info("Step 3/9: Starting APScheduler...")
+            _register_scheduler_jobs()
+            scheduler.start()
 
         _hb_task = asyncio.create_task(_broadcast_health())
         _background_tasks.add(_hb_task)
         _hb_task.add_done_callback(_background_tasks.discard)
 
-        _snapshot_task = asyncio.create_task(_health_snapshot_loop())
-        _background_tasks.add(_snapshot_task)
-        _snapshot_task.add_done_callback(_background_tasks.discard)
+        if _is_leader:
+            _snapshot_task = asyncio.create_task(_health_snapshot_loop())
+            _background_tasks.add(_snapshot_task)
+            _snapshot_task.add_done_callback(_background_tasks.discard)
 
-        _lb_heal_task = asyncio.create_task(_lb_discovery_self_heal_loop())
-        _background_tasks.add(_lb_heal_task)
-        _lb_heal_task.add_done_callback(_background_tasks.discard)
+            _lb_heal_task = asyncio.create_task(_lb_discovery_self_heal_loop())
+            _background_tasks.add(_lb_heal_task)
+            _lb_heal_task.add_done_callback(_background_tasks.discard)
 
         logger.info("Scheduler running; startup maintenance continues in background.")
 
@@ -399,16 +422,19 @@ async def _background_startup():
 
         logger.info("Step 4/9: Skipping legacy banner (UI-only now)")
 
-        if os.environ.get("SKIP_STARTUP_INTEGRITY", "true").lower() in ("1", "true", "yes", "on"):
+        if not _is_leader:
+            logger.info("Step 5/9: non-leader worker; startup maintenance belongs to the leader.")
+        elif os.environ.get("SKIP_STARTUP_INTEGRITY", "true").lower() in ("1", "true", "yes", "on"):
             logger.info("Step 5/9: Integrity check SKIPPED on startup (runs Wed/Sun 05:00 via cron). Set SKIP_STARTUP_INTEGRITY=false to re-enable.")
         else:
             logger.info("Step 5/9: Running integrity check…")
             await asyncio.to_thread(tasks.integrity_check)
 
         logger.info("Step 6/9: Scheduling Spotify startup sync/backfill (parallel)…")
-        _spotify_task = asyncio.create_task(_spotify_startup_maintenance())
-        _background_tasks.add(_spotify_task)
-        _spotify_task.add_done_callback(_background_tasks.discard)
+        if _is_leader:
+            _spotify_task = asyncio.create_task(_spotify_startup_maintenance())
+            _background_tasks.add(_spotify_task)
+            _spotify_task.add_done_callback(_background_tasks.discard)
 
         logger.info("Step 7/9: Scheduling DB backup (parallel, fires immediately)…")
         # Step 7 fires-and-forgets in parallel for the same reason step 8 does:
@@ -419,9 +445,10 @@ async def _background_startup():
         # 05:00 cron backstop now limits exposure to under a day. pg_dump reads
         # an MVCC snapshot, so running it concurrently with active downloads
         # writing rows is safe.
-        _backup_task = asyncio.create_task(asyncio.to_thread(tasks.db_backup))
-        _background_tasks.add(_backup_task)
-        _backup_task.add_done_callback(_background_tasks.discard)
+        if _is_leader:
+            _backup_task = asyncio.create_task(asyncio.to_thread(tasks.db_backup))
+            _background_tasks.add(_backup_task)
+            _backup_task.add_done_callback(_background_tasks.discard)
 
         # Step 8 fires-and-forgets in parallel so a long download_pipeline()
         # (can be hours when there's a backlog) doesn't starve discovery.
@@ -429,14 +456,18 @@ async def _background_startup():
         # download backlog would skip discovery for that whole boot, which
         # is how lb_discovery silently fell 7 days behind.
         logger.info("Step 8/9: Scheduling ListenBrainz discovery (parallel, fires immediately)…")
-        _lb_task = asyncio.create_task(asyncio.to_thread(tasks.listenbrainz_discovery))
-        _background_tasks.add(_lb_task)
-        _lb_task.add_done_callback(_background_tasks.discard)
+        if _is_leader:
+            _lb_task = asyncio.create_task(asyncio.to_thread(tasks.listenbrainz_discovery))
+            _background_tasks.add(_lb_task)
+            _lb_task.add_done_callback(_background_tasks.discard)
 
         logger.info("Step 9/9: Running download pipeline…")
         # The pipeline records its own "startup" DaemonRun once it holds the
         # lock, so an overlapping scheduled tick cannot orphan it.
-        await asyncio.to_thread(tasks.download_pipeline, run_type="startup")
+        if _is_leader:
+            await asyncio.to_thread(tasks.download_pipeline, run_type="startup")
+        else:
+            logger.info("Step 9/9: non-leader worker; startup pipeline skipped.")
 
         logger.info("Daemon fully initialised. Scheduler running.")
     except Exception as exc:
@@ -481,53 +512,21 @@ app = FastAPI(title="Musicstream API", lifespan=lifespan)
 # query-string fallback (the latter would re-introduce the very leak we
 # fixed in #8).
 
-def require_auth(authorization: Optional[str] = Header(default=None)) -> None:
-    """FastAPI dependency: enforce DAEMON_API_TOKEN bearer auth."""
-    if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
-        return
-    if not DAEMON_API_TOKEN:
-        # Fail closed when no operator token is configured.
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "DAEMON_API_TOKEN is not configured on the server. "
-                "Set it in the daemon environment to enable protected API routes."
-            ),
-        )
-    if not authorization:
-        raise HTTPException(status_code=401, detail="Missing Authorization header")
-    # Accept "Bearer <token>" only (case-insensitive scheme).
-    parts = authorization.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        raise HTTPException(status_code=401, detail="Authorization must be 'Bearer <token>'")
-    presented = parts[1].strip()
-    if not _secrets.compare_digest(presented, DAEMON_API_TOKEN):
-        raise HTTPException(status_code=403, detail="Invalid token")
+from src.api.auth import (  # noqa: E402
+    SESSION_COOKIE,
+    SESSION_MAX_AGE_S,
+    check_login_rate_limit,
+    record_login_attempt,
+    make_session_cookie_value,
+    request_is_authenticated,
+    require_auth,
+    websocket_has_valid_token,
+)
+from src.api.pages import render_glance, render_login  # noqa: E402
+
+_websocket_has_valid_token = websocket_has_valid_token  # compat alias
 
 
-def _websocket_has_valid_token(websocket: WebSocket) -> bool:
-    if os.environ.get("DAEMON_DEV_NOAUTH", "").lower() in ("1", "true", "yes", "on"):
-        return True
-    if not DAEMON_API_TOKEN:
-        return False
-
-    import base64
-    import binascii
-
-    for protocol in websocket.scope.get("subprotocols", []):
-        if not protocol.startswith("bearer."):
-            continue
-        encoded = protocol.removeprefix("bearer.")
-        encoded += "=" * (-len(encoded) % 4)
-        try:
-            presented = base64.b64decode(
-                encoded, altchars=b"-_", validate=True,
-            ).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError, ValueError):
-            continue
-        if _secrets.compare_digest(presented, DAEMON_API_TOKEN):
-            return True
-    return False
 
 
 def _utc_iso() -> str:
@@ -562,6 +561,84 @@ def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _scheduler_external() -> bool:
+    return os.environ.get("SCHEDULER_EXTERNAL", "").lower() in ("1", "true", "yes", "on")
+
+
+def _scheduler_is_running() -> bool:
+    """In-process scheduler, or external scheduler process holding its lock."""
+    if _scheduler_external():
+        try:
+            return advisory_lock_is_held(SCHEDULER_ADVISORY_LOCK_KEY)
+        except Exception as exc:  # noqa: BLE001 - probe must never crash health
+            logger.debug("External scheduler lock probe failed: %s", exc)
+            return False
+    return bool(scheduler.running)
+
+
+def _parse_iso(value: Any) -> Any:
+    if value is None or hasattr(value, "isoformat") and not isinstance(value, str):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _persist_manual_job(record: dict[str, Any]) -> None:
+    """Best-effort DB mirror of a manual job (T2); never breaks the job flow."""
+    try:
+        from src.db import get_session
+        from src.models import ManualJob
+
+        with get_session() as session:
+            row = (
+                session.query(ManualJob)
+                .filter(ManualJob.job_id == record["job_id"])
+                .one_or_none()
+            )
+            if row is None:
+                row = ManualJob(job_id=record["job_id"])
+                session.add(row)
+            row.kind = record["kind"]
+            row.status = record["status"]
+            row.result_json = (
+                json.dumps(record["result"]) if record.get("result") is not None else None
+            )
+            row.error = record.get("error")
+            row.queued_at = _parse_iso(record.get("queued_at")) or datetime.now(timezone.utc)
+            row.started_at = _parse_iso(record.get("started_at"))
+            row.completed_at = _parse_iso(record.get("completed_at"))
+    except Exception as exc:  # noqa: BLE001 - DB mirror is optional (tests run DB-less)
+        logger.debug("Manual job DB persist skipped for %s: %s", record.get("job_id"), exc)
+
+
+def _merged_manual_jobs() -> list[dict[str, Any]]:
+    """DB rows overlaid with live in-memory records (memory wins)."""
+    merged: dict[str, dict[str, Any]] = {}
+    try:
+        from src.db import get_session
+        from src.models import ManualJob
+
+        with get_session() as session:
+            rows = session.query(ManualJob).order_by(ManualJob.id.desc()).limit(500).all()
+            for row in rows:
+                merged[row.job_id] = {
+                    "job_id": row.job_id,
+                    "kind": row.kind,
+                    "status": row.status,
+                    "queued_at": row.queued_at.isoformat() if row.queued_at else None,
+                    "started_at": row.started_at.isoformat() if row.started_at else None,
+                    "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+                    "error": row.error,
+                    "result": json.loads(row.result_json) if row.result_json else None,
+                }
+    except Exception as exc:  # noqa: BLE001 - DB may be uninitialised in tests
+        logger.debug("Manual job DB read skipped: %s", exc)
+    merged.update(_manual_jobs)
+    return list(merged.values())
 
 
 def _job_view(record: dict[str, Any]) -> dict[str, Any]:
@@ -602,6 +679,7 @@ def _start_background_job(kind: str, func: Callable[..., Any], *args: Any, **kwa
         "result": None,
     }
     _manual_jobs[job_id] = record
+    _persist_manual_job(record)
 
     async def _runner() -> None:
         record["status"] = "running"
@@ -616,6 +694,7 @@ def _start_background_job(kind: str, func: Callable[..., Any], *args: Any, **kwa
             record["status"] = "failed"
         finally:
             record["completed_at"] = _utc_iso()
+            _persist_manual_job(record)
             _prune_manual_jobs()
 
     task = asyncio.create_task(_runner(), name=f"musicstream:{kind}")
@@ -699,11 +778,11 @@ def _build_deep_health_payload() -> dict[str, Any]:
         with get_session() as s:
             s.execute(_sa.text("SELECT 1"))
             db_ok = True
-    except Exception as exc:
+    except (_sa.exc.SQLAlchemyError, RuntimeError, OSError) as exc:
         reasons.append("db-unreachable")
         logger.debug("Deep health DB probe failed: %s", exc)
 
-    sched_ok = bool(scheduler.running)
+    sched_ok = _scheduler_is_running()
     if not sched_ok:
         reasons.append("scheduler-not-running")
 
@@ -712,7 +791,7 @@ def _build_deep_health_payload() -> dict[str, Any]:
         try:
             with get_session() as s:
                 last_started = s.query(_sa.func.max(DaemonRun.started_at)).scalar()
-        except Exception as exc:
+        except (_sa.exc.SQLAlchemyError, RuntimeError, OSError) as exc:
             logger.debug("Deep health daemon-run probe failed: %s", exc)
 
     max_age = _int_env("DEEP_HEALTH_MAX_RUN_AGE_S", 26 * 3600, minimum=60)
@@ -814,7 +893,7 @@ def _health_services() -> list[dict[str, Any]]:
         {"service": "Daemon", "status": "online", "latency_ms": None, "updated_at": updated_at},
         database,
         {
-            "service": "Scheduler", "status": "online" if scheduler.running else "idle",
+            "service": "Scheduler", "status": "online" if _scheduler_is_running() else "idle",
             "latency_ms": None, "updated_at": updated_at,
         },
     ]
@@ -919,57 +998,13 @@ def _monitor_download_progress() -> None:
 
 
 def _register_scheduler_jobs():
-    # The default in-memory job store does not replay ticks missed while the
-    # process is stopped. misfire_grace_time=3600 only covers delayed execution
-    # while this scheduler process is still alive.
-    GRACE = 3600
-    scheduler.add_job(tasks.spotify_incremental_sync, "cron", minute="*/15", id="spotify_sync", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.spotify_saved_albums_sync, "cron", hour="*/6", id="saved_albums_sync", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.spotify_followed_artists_sync, "cron", day_of_week="sun", hour=6, id="followed_artists_sync", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.spotify_liked_artists_expand, "cron", hour=2, id="liked_artists_expand", replace_existing=True, misfire_grace_time=GRACE)  # LIKED_ARTISTS_EXPAND_V1
-    # Runs every 4 hours (00:00, 04:00, 08:00, 12:00, 16:00, 20:00 SGT),
-    # allowing the yt-dlp batch to process volume between librespot sweeps.
-    scheduler.add_job(tasks.full_download_pipeline, "cron", hour="*/4", id="download_pipeline", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.requeue_stale_downloads, "interval", minutes=15, id="stale_download_requeue", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(
-        _monitor_download_progress,
-        "interval",
-        minutes=15,
-        id="download_progress_monitor",
-        replace_existing=True,
-        misfire_grace_time=GRACE,
+    register_jobs(
+        scheduler,
+        tasks,
+        monitor_progress=_monitor_download_progress,
+        listen_history_sync=_scheduled_listen_history_sync,
+        tracemalloc_dump=_tracemalloc_dump,
     )
-    scheduler.add_job(tasks.cleanup_stale_temp_files, "interval", minutes=15, id="temp_file_cleanup", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.listenbrainz_discovery, "cron", hour=4, id="lb_discovery", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(_scheduled_listen_history_sync, "cron", hour=4, minute=30, id="lb_history_sync", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.full_integrity_check, "cron", day_of_week="wed,sun", hour=5, id="integrity_check", replace_existing=True, misfire_grace_time=GRACE)
-    # Daily (not weekly) backstop: even with Step 7's parallel fire-and-forget
-    # backup on every startup, a daemon that stays up for days without a
-    # restart would otherwise wait a full week for this cron to catch it.
-    scheduler.add_job(tasks.db_backup, "cron", hour=5, id="db_backup", replace_existing=True, misfire_grace_time=GRACE)
-    # Verify an actual restore on the first day of each month, after the 05:00 backup.
-    scheduler.add_job(tasks.verify_backup_restore, "cron", day=1, hour=6, id="backup_restore_verify", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(tasks.prune_download_attempts, "cron", hour=5, minute=30, id="download_attempt_prune", replace_existing=True, misfire_grace_time=GRACE)
-    scheduler.add_job(
-        tasks.log_orphan_file_inventory,
-        "interval",
-        days=ORPHAN_INVENTORY_INTERVAL_DAYS,
-        id="orphan_file_inventory",
-        replace_existing=True,
-        misfire_grace_time=GRACE,
-    )
-    # §W3 T18/V13: hourly token early-warning probe.
-    scheduler.add_job(tasks.probe_spotify_token, "interval", hours=1, id="token_probe", replace_existing=True, misfire_grace_time=GRACE)
-    # §W3 T20: weekly quality-upgrade requeue before the next 4-hourly pipeline pass.
-    scheduler.add_job(tasks.upgrade_pass_scheduled, "cron", day_of_week="sat", hour=2, id="upgrade_pass", replace_existing=True, misfire_grace_time=GRACE)
-    # §W3 T23: troi generates weekly playlists on Mondays; daily runs are
-    # idempotent (newest-per-kind dedupe) and also catch Daily Jams plus any
-    # Monday the daemon or ListenBrainz was unreachable.
-    scheduler.add_job(tasks.discover_weekly_task, "cron", hour=6, minute=30, id="discover_weekly", replace_existing=True, misfire_grace_time=GRACE)
-    # Self-heal: keep yt-dlp fresh so YouTube tiers never rot again (§W3 ops).
-    scheduler.add_job(tasks.update_ytdlp, "cron", hour=7, id="ytdlp_update", replace_existing=True, misfire_grace_time=GRACE)
-    # Hourly RSS history is cheap; allocation details require opt-in heap tracing.
-    scheduler.add_job(_tracemalloc_dump, "interval", hours=1, id="tracemalloc_dump", replace_existing=True, misfire_grace_time=GRACE)
 
 def _lb_discovery_overdue() -> bool:
     """
@@ -982,12 +1017,13 @@ def _lb_discovery_overdue() -> bool:
         from src.db import get_session
         from src.models import LbRecommendation
         from sqlalchemy import func
+        from sqlalchemy.exc import SQLAlchemyError
         with get_session() as session:
             last = session.query(func.max(LbRecommendation.fetched_at)).scalar()
         if last is None:
             return True
         return (datetime.now(timezone.utc) - last) > timedelta(hours=24)
-    except Exception as exc:
+    except (SQLAlchemyError, RuntimeError, OSError) as exc:
         logger.warning("Could not determine LB discovery overdue state: %s", exc)
         return False
 
@@ -1569,13 +1605,15 @@ async def delete_listenbrainz_history():
 @app.get("/api/musicstream/jobs", dependencies=[Depends(require_auth)])
 async def list_musicstream_jobs(limit: int = 20):
     limit = max(1, min(limit, 100))
-    jobs = sorted(_manual_jobs.values(), key=lambda r: r.get("queued_at") or "", reverse=True)
+    jobs = sorted(_merged_manual_jobs(), key=lambda r: r.get("queued_at") or "", reverse=True)
     return ApiResponse(data={"items": [_job_view(job) for job in jobs[:limit]]})
 
 
 @app.get("/api/musicstream/jobs/{job_id}", dependencies=[Depends(require_auth)])
 async def get_musicstream_job(job_id: str):
     job = _manual_jobs.get(job_id)
+    if job is None:
+        job = next((r for r in _merged_manual_jobs() if r["job_id"] == job_id), None)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return ApiResponse(data=_job_view(job))
@@ -1959,21 +1997,114 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         await manager.disconnect(websocket)
 
-# ── Static Files ──────────────────────────────────────────────────────────────
+# ── Minimal pages (T3.1v2/T4.1) ───────────────────────────────────────────────
+# Server-rendered glance + login replace the React SPA (T3.2 deletes
+# frontend/ + static/). Unknown paths 404 as JSON; no files are served.
 
-static_path = Path("static")
-static_path.mkdir(exist_ok=True)
+@app.get("/login", include_in_schema=False)
+async def login_page(request: Request):
+    if request_is_authenticated(request):
+        return RedirectResponse("/", status_code=303)
+    next_path = request.query_params.get("next") or "/"
+    return HTMLResponse(
+        render_login(next_path=next_path, error=request.query_params.get("error", ""))
+    )
 
-if (static_path / "assets").exists():
-    app.mount("/assets", StaticFiles(directory="static/assets"), name="static")
+
+@app.post("/auth/token", include_in_schema=False)
+async def login_token(request: Request):
+    if not DAEMON_API_TOKEN:
+        return JSONResponse({"error": "DAEMON_API_TOKEN not configured"}, status_code=503)
+    import urllib.parse as _up
+
+    client_ip = request.client.host if request.client else "unknown"
+    is_json = "application/json" in request.headers.get("content-type", "")
+    if not check_login_rate_limit(client_ip):
+        if is_json:
+            return JSONResponse({"error": "Too many login attempts"}, status_code=429)
+        return RedirectResponse("/login?error=" + _up.quote("Too many attempts; wait a minute"), status_code=303)
+    record_login_attempt(client_ip)
+    token = ""
+    next_path = "/"
+    if is_json:
+        try:
+            body = await request.json()
+            token = str(body.get("token") or "")
+            next_path = str(body.get("next") or "/")
+        except Exception:  # noqa: BLE001 - malformed JSON body is just a bad login
+            token = ""
+    else:
+        import urllib.parse as _up2
+
+        params = _up2.parse_qs((await request.body()).decode("utf-8", "replace"))
+        token = (params.get("token") or [""])[0]
+        next_path = (params.get("next") or ["/"])[0]
+    parsed_next = _up.urlparse(next_path)
+    if (
+        parsed_next.scheme or parsed_next.netloc
+        or not next_path.startswith("/") or next_path.startswith("//")
+        or "\\" in next_path
+    ):
+        next_path = "/"
+    if not _secrets.compare_digest(token, DAEMON_API_TOKEN):
+        if is_json:
+            return JSONResponse({"error": "Invalid token"}, status_code=401)
+        return RedirectResponse(
+            "/login?error=" + _up.quote("Invalid token") + "&next=" + _up.quote(next_path),
+            status_code=303,
+        )
+    resp = RedirectResponse(next_path, status_code=303)
+    resp.set_cookie(
+        SESSION_COOKIE, make_session_cookie_value(),
+        httponly=True, samesite="lax", path="/", max_age=SESSION_MAX_AGE_S,
+    )
+    return resp
+
+
+@app.post("/auth/logout", include_in_schema=False)
+async def logout_token():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
+
+
+@app.get("/", include_in_schema=False)
+async def glance(request: Request):
+    if not request_is_authenticated(request):
+        return RedirectResponse("/login?next=/", status_code=303)
+    stats_resp = await asyncio.to_thread(get_stats)
+    burn_resp = await asyncio.to_thread(get_burn_rate)
+    auth_resp = await get_auth_status(request)
+    health = await asyncio.to_thread(_build_deep_health_payload)
+    jobs = [
+        _job_view(r)
+        for r in sorted(_merged_manual_jobs(), key=lambda r: r.get("queued_at") or "", reverse=True)[:3]
+    ]
+    banner = ""
+    banner_is_error = False
+    if request.query_params.get("auth") == "ok":
+        banner = "Spotify re-login succeeded."
+    elif request.query_params.get("error"):
+        banner = "Spotify login failed: " + request.query_params["error"]
+        banner_is_error = True
+    def _as_dict(value: Any) -> dict[str, Any]:
+        if hasattr(value, "model_dump"):
+            return value.model_dump()
+        return value or {}
+
+    return HTMLResponse(
+        render_glance(
+            stats=_as_dict(stats_resp.data),
+            burn=_as_dict(burn_resp.data),
+            health_status=str(health.get("status", "unknown")),
+            auth=_as_dict(auth_resp.data),
+            jobs=jobs,
+            banner=banner,
+            banner_is_error=banner_is_error,
+        )
+    )
+
 
 @app.get("/{full_path:path}")
-async def serve_spa(full_path: str):
-    static_root = static_path.resolve()
-    file_path = (static_path / full_path).resolve()
-    if file_path.is_relative_to(static_root) and file_path.is_file():
-        return FileResponse(file_path)
-    index_path = static_path / "index.html"
-    if index_path.exists():
-        return FileResponse(index_path)
-    return JSONResponse({"error": "Dashboard not built. Run 'npm run build' in frontend folder."}, status_code=404)
+async def not_found(full_path: str):
+    return JSONResponse({"error": "Not found. Minimal pages: / and /login"}, status_code=404)

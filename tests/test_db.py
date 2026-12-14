@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy.exc import SQLAlchemyError
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -149,7 +151,7 @@ class TestWaitForDb:
         def _connect():
             call_count[0] += 1
             if call_count[0] < 3:
-                raise Exception("connection refused")
+                raise SQLAlchemyError("connection refused")
             ctx = MagicMock()
             ctx.__enter__ = MagicMock(return_value=MagicMock())
             ctx.__exit__ = MagicMock(return_value=False)
@@ -169,7 +171,7 @@ class TestWaitForDb:
         from src.exceptions import DatabaseError
 
         mock_engine = MagicMock()
-        mock_engine.connect.side_effect = Exception("always fails")
+        mock_engine.connect.side_effect = SQLAlchemyError("always fails")
 
         with patch("src.db.get_engine", return_value=mock_engine), \
              patch("time.sleep"):
@@ -180,7 +182,7 @@ class TestWaitForDb:
         import src.db as db_module
 
         mock_engine = MagicMock()
-        mock_engine.connect.side_effect = Exception("fail")
+        mock_engine.connect.side_effect = SQLAlchemyError("fail")
         sleep_calls = []
 
         with patch("src.db.get_engine", return_value=mock_engine), \

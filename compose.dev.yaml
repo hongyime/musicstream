@@ -42,22 +42,6 @@ services:
     - 127.0.0.1:9079:9079
     depends_on:
     - postgres
-  frontend:
-    image: musicstream-frontend-dev:local
-    pull_policy: never
-    build:
-      context: .
-      dockerfile: Dockerfile.daemon
-      target: frontend-dev
-    init: true
-    environment:
-      DEV_API_URL: http://daemon:9079
-      CHOKIDAR_USEPOLLING: 'true'
-    volumes:
-    - ./frontend:/app/frontend
-    - /app/frontend/node_modules
-    ports:
-    - 127.0.0.1:5173:5173
 volumes:
   dev-postgres: {}
   dev-data: {}

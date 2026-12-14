@@ -387,7 +387,7 @@ def test_requeue_stale_downloads_uses_configured_threshold(monkeypatch):
         return 3
 
     monkeypatch.setenv("STALE_DOWNLOAD_MINUTES", "12")
-    monkeypatch.setattr(tasks, "reset_orphaned_downloads", fake_reset_orphaned_downloads)
+    monkeypatch.setattr("src.core.jobs.pipeline.reset_orphaned_downloads", fake_reset_orphaned_downloads)
 
     assert tasks.requeue_stale_downloads() == 3
     assert calls == [(False, 12)]
@@ -563,8 +563,8 @@ def test_download_pipeline_records_and_completes_its_own_run(file_db, monkeypatc
     orchestrator.download_pending.side_effect = record_download_outcomes
     factory_mock = Mock(return_value=orchestrator)
     monkeypatch.setattr("src.ingestion.downloader.DownloadOrchestrator", factory_mock)
-    monkeypatch.setattr(tasks, "reset_orphaned_downloads", Mock())
-    monkeypatch.setattr(tasks, "_log_burn_rate", Mock())
+    monkeypatch.setattr("src.core.jobs.pipeline.reset_orphaned_downloads", Mock())
+    monkeypatch.setattr("src.core.jobs.pipeline._log_burn_rate", Mock())
     monkeypatch.setenv("LIBRESPOT_SWEEP_CONCURRENT", "false")
     with factory() as db:
         db.add(DaemonRun(started_at=datetime.now(timezone.utc) - timedelta(hours=3),
@@ -602,7 +602,7 @@ def test_cleanup_orphans_and_artwork_checker_stream_rows(file_db, tmp_path, monk
     orphan.write_bytes(b"orphan")
     old = time.time() - 48 * 3600
     os.utime(orphan, (old, old))
-    monkeypatch.setattr(tasks, "MEDIA_DIR", str(media))
+    monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", str(media))
     with factory() as db:
         db.add_all([
             Track(spotify_uri="spotify:track:present", title="Present", artist="A",

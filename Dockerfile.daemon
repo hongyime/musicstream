@@ -1,35 +1,18 @@
 # Audit #30: hardened multi-stage Dockerfile.
 #
 # Improvements over the previous version:
-#   - npm ci (deterministic, fails on lockfile drift) instead of npm install
 #   - non-root runtime user (uid/gid 1000) — daemon never needs root in
 #     the container; the bind-mounted /media and /app/data only need to be
 #     writable by 1000:1000 on the host
-#   - explicit --workers 1 keeps the in-process scheduler + websocket
-#     manager singletons; multi-worker would double-register cron jobs and
-#     break the connection-set lock added in audit #15
+#   - cron jobs live in the standalone scheduler process (T2); uvicorn
+#     workers are stateless API servers + per-process WS broadcast.
+#     Boot maintenance is leader-gated by a PG advisory lock.
 #   - tini as PID 1 so SIGTERM from `docker stop` actually reaches uvicorn
 #     and lifespan shutdown runs (without it uvicorn exits but pending
 #     downloads are killed mid-flight)
 #   - --no-install-recommends shrinks the runtime layer
 
-# --- Stage 1: Build React Frontend ---
-FROM node:26-alpine AS frontend-dependencies
-WORKDIR /app/frontend
-COPY frontend/package*.json ./
-# Use npm ci so the build fails fast on lockfile drift instead of
-# silently shipping mismatched deps.  Falls back to npm install if no
-# lockfile is present (e.g. fresh checkout in CI without a committed
-# package-lock.json) — keep this conditional rather than hard-failing.
-RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
-FROM frontend-dependencies AS frontend-dev
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0"]
-
-FROM frontend-dependencies AS frontend-builder
-COPY frontend/ ./
-RUN npm run build
-
-# --- Stage 2: Python Backend ---
+# --- Python Backend ---
 FROM python:3.14-slim AS dependencies
 WORKDIR /app
 
@@ -81,13 +64,12 @@ RUN groupadd --gid 1000 musicstream \
 
 # Install Python dependencies as root (needed for system site-packages),
 # then transfer ownership of /app to the runtime user.
-COPY requirements.txt requirements-nodeps.txt ./
+# Tier0 librespot deps are NOT installed here; see the tier0 stage below.
+COPY requirements.txt ./
 # librespot's generated protobuf code predates protobuf 4; the pure-Python
 # backend runs it on the patched protobuf pinned in requirements.txt.
-ENV PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
 RUN sed '/^# Dev tools/,$d' requirements.txt > /tmp/runtime-requirements.txt \
     && pip install --no-cache-dir -r /tmp/runtime-requirements.txt \
-    && pip install --no-cache-dir --no-deps -r requirements-nodeps.txt \
     && pip install --no-cache-dir yt-dlp-ejs==0.8.0
 
 FROM dependencies AS dev
@@ -103,9 +85,6 @@ FROM dependencies AS runtime
 
 # Copy backend code
 COPY . .
-
-# Copy built frontend from Stage 1 to static directory
-COPY --from=frontend-builder /app/frontend/dist ./static
 
 # Pre-create writable dirs the daemon will use, then hand /app to the
 # runtime user.  Bind-mounts (/app/data, /app/logs, /app/backups) inherit
@@ -141,7 +120,20 @@ EXPOSE 9079
 # stops at the intermediate shell/gosu layer and the dump never fires.
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/docker-entrypoint.sh"]
 
-# --workers 1 is REQUIRED — see header comment.
-CMD ["uvicorn", "src.daemon:app", "--host", "0.0.0.0", "--port", "9079", "--workers", "1"]
+# Workers >1 require the standalone scheduler process (T2):
+# set SCHEDULER_EXTERNAL=1 + run src.scheduler_main, or the daemon
+# lifespan registers its own in-process scheduler (dev/CLI path).
+CMD ["uvicorn", "src.daemon:app", "--host", "0.0.0.0", "--port", "9079", "--workers", "2"]
+
+FROM runtime AS tier0
+
+# Tier0 sidecar (T5.2): the only image carrying librespot + the pure-Python
+# protobuf workaround. The daemon/scheduler images never import librespot.
+COPY requirements-tier0.txt requirements-nodeps.txt ./
+ENV PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python
+RUN pip install --no-cache-dir -r requirements-tier0.txt \
+    && pip install --no-cache-dir --no-deps -r requirements-nodeps.txt
+
+CMD ["python", "-m", "src.tier0_worker"]
 
 FROM runtime AS production
