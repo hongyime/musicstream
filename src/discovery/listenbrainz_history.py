@@ -14,6 +14,12 @@ from sqlalchemy.orm import Session
 
 from src.core.config import LISTENBRAINZ_USERNAME
 from src.db import get_session
+from src.discovery.listenbrainz import (
+    CHALLENGE_BACKOFF_S,
+    LB_REQUEST_EXCEPTIONS,
+    is_browser_challenge,
+    make_lb_session,
+)
 from src.models import ListenHistoryEvent, ListenHistorySyncRun, Track
 from src.rate_limiter import (
     AdaptiveProviderLimiter,
@@ -95,7 +101,7 @@ class ListenBrainzHistoryImporter:
         max_pages: int = MAX_PAGES_PER_SYNC,
     ) -> None:
         self._session_factory = session_factory
-        self._http = http_session or requests.Session()
+        self._http = http_session or make_lb_session()
         self._rate_limiter = rate_limiter or get_shared_rate_limiter()
         self._adaptive_limiter = adaptive_limiter or get_adaptive_provider_limiter()
         self._username = (username if username is not None else LISTENBRAINZ_USERNAME).strip()
@@ -182,7 +188,9 @@ class ListenBrainzHistoryImporter:
         url = API_URL.format(username=quote(self._username, safe=""))
         params = {"count": self._page_size, "max_ts": cursor}
 
-        for attempt in range(3):
+        attempt = 0
+        challenge_retries = 0
+        while attempt < 3:
             if attempt:
                 self._rate_limiter.wait("listenbrainz", attempt=attempt)
             try:
@@ -195,14 +203,23 @@ class ListenBrainzHistoryImporter:
                 )
             except ProviderThrottleError as exc:
                 raise ListenBrainzHistoryError("provider_throttled") from exc
-            except requests.RequestException as exc:
+            except LB_REQUEST_EXCEPTIONS as exc:
                 self._rate_limiter.record_failure("listenbrainz")
-                if attempt == 2:
+                attempt += 1
+                if attempt >= 3:
                     raise ListenBrainzHistoryError("network_error") from exc
-                logger.warning("ListenBrainz history request failed; retry=%d", attempt + 1)
+                logger.warning("ListenBrainz history request failed; retry=%d", attempt)
                 continue
 
             if response.status_code == 200:
+                if is_browser_challenge(response):
+                    if challenge_retries >= len(CHALLENGE_BACKOFF_S):
+                        raise ListenBrainzHistoryError("browser_challenge")
+                    delay = CHALLENGE_BACKOFF_S[challenge_retries]
+                    challenge_retries += 1
+                    logger.warning("ListenBrainz browser challenge; retry %d in %.0fs", challenge_retries, delay)
+                    self._rate_limiter.wait("listenbrainz", attempt=attempt, retry_after=delay)
+                    continue
                 self._rate_limiter.record_success("listenbrainz")
                 try:
                     payload = response.json().get("payload", {})
@@ -222,8 +239,10 @@ class ListenBrainzHistoryImporter:
                 self._rate_limiter.wait(
                     "listenbrainz", attempt=attempt, retry_after=retry_after,
                 )
+                attempt += 1
                 continue
             if response.status_code >= 500 and attempt < 2:
+                attempt += 1
                 continue
             raise ListenBrainzHistoryError(f"http_{response.status_code}")
 

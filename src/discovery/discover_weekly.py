@@ -23,6 +23,12 @@ from typing import Any, Optional
 import requests
 from sqlalchemy.orm import Session
 
+from src.discovery.listenbrainz import (
+    CHALLENGE_BACKOFF_S,
+    LB_REQUEST_EXCEPTIONS,
+    is_browser_challenge,
+    make_lb_session,
+)
 from src.models import Track, TrackStatus
 from src.rate_limiter import ServiceRateLimiter, get_adaptive_provider_limiter
 
@@ -98,7 +104,7 @@ class DiscoverWeekly:
         self._username = username or os.environ.get("LISTENBRAINZ_USERNAME", "")
         self._rl = rate_limiter or ServiceRateLimiter()
         self._provider_limiter = get_adaptive_provider_limiter()
-        self._http = http_session or requests.Session()
+        self._http = http_session or make_lb_session()
         self._spotify_scraper = spotify_scraper
         if self._token:
             self._http.headers.update({"Authorization": f"Token {self._token}"})
@@ -534,20 +540,32 @@ class DiscoverWeekly:
     # ── HTTP ──────────────────────────────────────────────────────────────────
 
     def _get(self, url: str) -> dict:
-        last_exc: Optional[Exception] = None
-        for attempt in range(3):
+        last_exc: Optional[BaseException] = None
+        failures = 0
+        challenge_retries = 0
+        while failures < 3:
             if not self._rl.is_healthy("listenbrainz"):
                 break
             try:
                 resp = self._provider_limiter.observe_call(
                     "listenbrainz", self._http.get, url, timeout=30,
                 )
-            except requests.RequestException as exc:
+            except LB_REQUEST_EXCEPTIONS as exc:
                 last_exc = exc
                 self._rl.record_failure("listenbrainz")
+                failures += 1
                 continue
 
             if resp.status_code == 200:
+                if is_browser_challenge(resp):
+                    if challenge_retries >= len(CHALLENGE_BACKOFF_S):
+                        raise RuntimeError("ListenBrainz browser challenge persisted after retries")
+                    delay = CHALLENGE_BACKOFF_S[challenge_retries]
+                    challenge_retries += 1
+                    logger.warning("ListenBrainz browser challenge; retry %d in %.0fs", challenge_retries, delay)
+                    import time as _time
+                    _time.sleep(delay)
+                    continue
                 self._rl.record_success("listenbrainz")
                 return resp.json()
 
@@ -556,6 +574,7 @@ class DiscoverWeekly:
                 import time as _time
                 retry_after = float(resp.headers.get("Retry-After", 5))
                 _time.sleep(min(retry_after, 10))
+                failures += 1
                 continue
 
             raise RuntimeError(f"ListenBrainz HTTP {resp.status_code} for {url}")
