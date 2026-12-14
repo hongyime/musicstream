@@ -984,15 +984,6 @@ def listenbrainz_discovery() -> None:
             except Exception as exc:
                 logger.warning("LB artist-discography expansion failed (non-fatal): %s", exc)
 
-        # §W3 T15/V8: export portable .m3u playlist of newly discovered tracks.
-        with get_session() as session:
-            try:
-                from src.discovery.m3u_export import export_weekly_discovery
-                out_path = export_weekly_discovery(session)
-                if out_path:
-                    logger.info("Weekly discovery m3u exported: %s", out_path)
-            except Exception as exc:
-                logger.warning("m3u weekly export failed (non-fatal, V8): %s", exc)
     except Exception as exc:
         logger.error("ListenBrainz discovery failed: %s", exc, exc_info=True)
 

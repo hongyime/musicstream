@@ -80,8 +80,6 @@ DAEMON_API_TOKEN = os.environ.get("DAEMON_API_TOKEN") or None
 # Final stored audio format: 'mp3_320' (FLAC sources transcoded down) or 'flac'.
 QUALITY_CUTOFF = os.environ.get("QUALITY_CUTOFF", "mp3_320").strip().lower()
 KEEP_FLAC_MASTER = os.environ.get("KEEP_FLAC_MASTER", "").lower() in ("1", "true", "yes", "on")
-PLAYLISTS_EXPORT_DIR = os.environ.get("PLAYLISTS_EXPORT_DIR") or None
-# Container→host path mapping for m3u exports (DB stores container paths like /media/...).
 EXTERNAL_MEDIA_DRIVE = os.environ.get("EXTERNAL_MEDIA_DRIVE") or None
 
 # Notifications (T17). WEBHOOK_URL empty ⇒ notifier disabled entirely.

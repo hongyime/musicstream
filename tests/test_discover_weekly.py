@@ -174,7 +174,7 @@ def test_find_weekly_playlists_filters_and_extracts_mbid(dwe):
     assert found[0]["mbid"] == "aaaa1111-1111-1111-1111-111111111111"
 
 
-def test_run_resolves_queues_and_exports(session, tmp_path, monkeypatch, seeded):
+def test_run_resolves_and_queues(session, tmp_path, monkeypatch, seeded):
     # Second library track matching entry #2 via artist+title+duration
     _make_track(
         session,
@@ -189,7 +189,6 @@ def test_run_resolves_queues_and_exports(session, tmp_path, monkeypatch, seeded)
     from src.discovery.listenbrainz import ListenBrainzDiscovery
 
     monkeypatch.setattr(ListenBrainzDiscovery, "_fetch_mb_metadata", lambda self, mbid: None)
-    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
     http = _StubHTTP({
         # Order matters: createdfor must match before the generic /playlists key.
         "/playlists/createdfor": PLAYLIST_LIST,
@@ -232,9 +231,6 @@ def test_run_resolves_queues_and_exports(session, tmp_path, monkeypatch, seeded)
     )
     assert rec is not None and rec.kind == "weekly_exploration"
 
-    m3u = summary["m3u_paths"][0]
-    content = open(m3u, encoding="utf-8").read()
-    assert content.startswith("#EXTM3U")
 
 
 def test_fuzzy_match_requires_duration_within_5s(session, seeded):
@@ -351,10 +347,9 @@ def test_find_spotify_playlists_empty_feed():
     assert DiscoverWeekly(spotify_scraper=_StubSpotify([])).find_spotify_playlists() == []
 
 
-def test_process_spotify_playlist_queues_and_exports(session, seeded, tmp_path, monkeypatch):
+def test_process_spotify_playlist_queues_missing(session, seeded, tmp_path, monkeypatch):
     from src.models import Source, Track
 
-    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
     tracks = [
         {"track": {"id": "dw1", "uri": "spotify:track:dw1", "name": "Known MBID Hit",
                    "artists": [{"name": "Alpha"}], "duration_ms": 201000}},
@@ -369,7 +364,6 @@ def test_process_spotify_playlist_queues_and_exports(session, seeded, tmp_path, 
 
     assert summary["entries"] == 2
     assert summary["queued_missing"] >= 1
-    assert summary["m3u_path"] and open(summary["m3u_path"]).read().startswith("#EXTM3U")
     assert session.query(Source).filter_by(spotify_id="pl-1").first() is not None
     assert session.query(Track).filter_by(spotify_uri="spotify:track:dw2").first() is not None
 
@@ -398,7 +392,6 @@ def _spotify_items(n, prefix="a1"):
 
 
 def test_process_spotify_playlist_reuses_lookup(engine, session, tmp_path, monkeypatch, query_counter):
-    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
     for i in range(10):  # half of the playlist is already on disk
         _make_track(session, f"spotify:track:a1{i}", status="downloaded",
                     title=f"A1 Song {i}", artist="A1 Artist", duration_ms=200_500,
@@ -423,7 +416,6 @@ def test_run_shares_one_lookup_across_lb_and_spotify_playlists(session, seeded, 
     from src.discovery.listenbrainz import ListenBrainzDiscovery
 
     monkeypatch.setattr(ListenBrainzDiscovery, "_fetch_mb_metadata", lambda self, mbid: None)
-    monkeypatch.setattr("src.core.config.PLAYLISTS_EXPORT_DIR", str(tmp_path))
     http = _StubHTTP({
         "/playlists/createdfor": PLAYLIST_LIST,
         "/playlists": {"playlists": []},
