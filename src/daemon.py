@@ -310,7 +310,10 @@ async def lifespan(app: FastAPI):
         from src.db import init_db, run_migrations, wait_for_db
         engine = wait_for_db()
         init_db(engine=engine)
-        run_migrations()
+        if _scheduler_external():
+            logger.info("External scheduler owns migrations; skipping in daemon lifespan.")
+        else:
+            run_migrations()
         recovered = tasks.reconcile_download_intents()
         if recovered:
             logger.warning("Recovered %d interrupted download move(s).", recovered)
