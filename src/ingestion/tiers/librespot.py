@@ -22,10 +22,7 @@ from src.ingestion.claims import (
 )
 from src.ingestion.librespot_session import (
     LIBRESPOT_AVAILABLE,
-    _AudioQuality,
     _LIBRESPOT_SEMAPHORE,
-    _TrackId,
-    _VorbisQuality,
     _get_librespot_session,
 )
 from src.ingestion.tiers.ytdlp import TEMP_DIR
@@ -104,13 +101,14 @@ class LibrespotTierMixin:
             with _LIBRESPOT_SEMAPHORE:
                 session = _get_librespot_session()
                 _librespot_auth_ok = True
-                if _TrackId is None or _VorbisQuality is None or _AudioQuality is None:
+                if (librespot_session._TrackId is None or librespot_session._VorbisQuality is None
+                        or librespot_session._AudioQuality is None):
                     raise RuntimeError("librespot classes unavailable after session init")
 
-                track_id = _TrackId.from_uri(track.spotify_uri)
+                track_id = librespot_session._TrackId.from_uri(track.spotify_uri)
                 stream = session.content_feeder().load(
                     track_id,
-                    _VorbisQuality(_AudioQuality.VERY_HIGH),
+                    librespot_session._VorbisQuality(librespot_session._AudioQuality.VERY_HIGH),
                     False,
                     None,
                 )
