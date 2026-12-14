@@ -140,6 +140,7 @@ services:
       # Container-internal mount point for the media drive — always /media
       # regardless of the host path in EXTERNAL_MEDIA_DRIVE.
       - MEDIA_DIR=/media
+      - SCHEDULER_EXTERNAL=1
     # Use public DNS — Docker's internal resolver ([Errno -2] Name or service not known)
     # can fail to resolve some hostnames.  Cloudflare first, Google as fallback.
     dns:
@@ -197,6 +198,48 @@ services:
       timeout: 15s
       retries: 2
       start_period: 60s
+
+  scheduler:
+    # Standalone cron process (T2): owns APScheduler + migrations + downloads.
+    # Same image as daemon; entrypoint execs this command via gosu.
+    build:
+      context: .
+      dockerfile: Dockerfile.daemon
+    container_name: musicstream-scheduler
+    command: ["python", "-m", "src.scheduler_main"]
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Singapore
+      - PYTHONUNBUFFERED=1
+      - DATABASE_URL=postgresql+psycopg2://musicstream:${POSTGRES_PASSWORD}@postgres:5432/musicstream
+      - MEDIA_DIR=/media
+      - YTDLP_POT_PROVIDER_URL=http://yt-pot-provider:4416
+    volumes:
+      - ${EXTERNAL_MEDIA_DRIVE}:/media
+      - ./logs:/app/logs
+      - ./backups:/app/backups
+      - ./data:/app/data
+      - ./spotify_token.json:/app/spotify_token.json
+      - ./cookies.txt:/app/cookies.txt:ro
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: 2048M
+    depends_on:
+      postgres:
+        condition: service_healthy
+      yt-pot-provider:
+        condition: service_healthy
 
 volumes:
   postgres_data:

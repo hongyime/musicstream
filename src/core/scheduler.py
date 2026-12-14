@@ -1,4 +1,4 @@
-"""Scheduler job registration (extracted from daemon.py, T1.1).
+"""Scheduler job registration + advisory locks (extracted from daemon.py, T1.1).
 
 Shared by the daemon lifespan and the standalone scheduler process (T2).
 """
@@ -62,3 +62,58 @@ def register_jobs(scheduler: BackgroundScheduler, tasks: Any, *, monitor_progres
     # Hourly RSS history is cheap; allocation details require opt-in heap tracing.
     scheduler.add_job(tracemalloc_dump, "interval", hours=1, id="tracemalloc_dump", replace_existing=True, misfire_grace_time=GRACE)
 
+
+
+# ── PostgreSQL advisory locks (T2) ────────────────────────────────────────────
+# Single-host multi-process coordination without Redis: the scheduler process
+# holds SCHEDULER_LOCK_KEY for its lifetime; exactly one uvicorn worker holds
+# STARTUP_LOCK_KEY and runs boot maintenance. Keys are arbitrary ints < 2^31.
+SCHEDULER_ADVISORY_LOCK_KEY = 727001
+STARTUP_ADVISORY_LOCK_KEY = 727002
+
+
+def _psycopg2_dsn() -> str:
+    import os
+
+    url = os.environ["DATABASE_URL"]
+    return url.replace("postgresql+psycopg2://", "postgresql://", 1)
+
+
+def try_acquire_advisory_lock(key: int) -> Any | None:
+    """Return a live psycopg2 connection holding `key`, or None if held."""
+    import psycopg2  # type: ignore[import-untyped]
+
+    conn = psycopg2.connect(_psycopg2_dsn())
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (key,))
+            row = cur.fetchone()
+        conn.commit()
+        if row and row[0]:
+            return conn
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        return None
+    conn.close()
+    return None
+
+
+def advisory_lock_is_held(key: int) -> bool:
+    """True when some process currently holds advisory lock `key`."""
+    import psycopg2  # type: ignore[import-untyped]
+
+    conn = psycopg2.connect(_psycopg2_dsn())
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM pg_locks WHERE locktype='advisory' "
+                "AND classid=0 AND objid=%s AND granted",
+                (key,),
+            )
+            row = cur.fetchone()
+        return bool(row and row[0])
+    finally:
+        conn.close()

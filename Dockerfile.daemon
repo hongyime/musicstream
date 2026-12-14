@@ -5,9 +5,9 @@
 #   - non-root runtime user (uid/gid 1000) — daemon never needs root in
 #     the container; the bind-mounted /media and /app/data only need to be
 #     writable by 1000:1000 on the host
-#   - explicit --workers 1 keeps the in-process scheduler + websocket
-#     manager singletons; multi-worker would double-register cron jobs and
-#     break the connection-set lock added in audit #15
+#   - cron jobs live in the standalone scheduler process (T2); uvicorn
+#     workers are stateless API servers + per-process WS broadcast.
+#     Boot maintenance is leader-gated by a PG advisory lock.
 #   - tini as PID 1 so SIGTERM from `docker stop` actually reaches uvicorn
 #     and lifespan shutdown runs (without it uvicorn exits but pending
 #     downloads are killed mid-flight)
@@ -141,7 +141,9 @@ EXPOSE 9079
 # stops at the intermediate shell/gosu layer and the dump never fires.
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/docker-entrypoint.sh"]
 
-# --workers 1 is REQUIRED — see header comment.
-CMD ["uvicorn", "src.daemon:app", "--host", "0.0.0.0", "--port", "9079", "--workers", "1"]
+# Workers >1 require the standalone scheduler process (T2):
+# set SCHEDULER_EXTERNAL=1 + run src.scheduler_main, or the daemon
+# lifespan registers its own in-process scheduler (dev/CLI path).
+CMD ["uvicorn", "src.daemon:app", "--host", "0.0.0.0", "--port", "9079", "--workers", "2"]
 
 FROM runtime AS production

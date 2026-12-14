@@ -193,3 +193,4 @@ Machine-specific values in this document use privacy placeholders.
 - 2026-12-13 Deploy §W4 (98fd095) by recreating only the daemon on the CI-verified digest; startup auto-migration to 0016 plus resumed downloads with run-attributed outcomes confirmed live, so no container pause or backfill was needed beyond the brief daemon stop.
 - 2026-12-14 Deleted 3 root Spotify login scripts with hardcoded secret; PKCE helper (src/ingestion/spotify_auth.py) is sole path because a committed secret is leaked by definition (rotation attested by Bryan, not verified here).
 - 2026-12-14 Split tasks.py into src/core/jobs/* behind a re-export facade and extracted scheduler registration; enables a standalone scheduler process without changing daemon call sites.
+- 2026-12-14 Split cron into standalone scheduler process behind a PG advisory lock so uvicorn can run >1 worker on one host; PG chosen over Redis because the topology is single-host by Bryan decision.

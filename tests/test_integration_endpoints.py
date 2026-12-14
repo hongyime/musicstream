@@ -69,7 +69,7 @@ async def test_cleanup_invalid_tracks_is_dry_run_orphan_inventory(
 ) -> None:
     from src.core import tasks
 
-    monkeypatch.setattr(tasks, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
     resp = await api_client.post(
         "/admin/cleanup-invalid-tracks?dry_run=true", headers=get_headers(),
     )
@@ -86,7 +86,7 @@ async def test_orphan_cleanup_allows_guarded_non_dry_run(
 ) -> None:
     from src.core import tasks
 
-    monkeypatch.setattr(tasks, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
     resp = await api_client.post(
         "/admin/cleanup-orphans?dry_run=false", headers=get_headers(),
     )
@@ -123,7 +123,7 @@ async def test_orphan_cleanup_respects_dry_run_age_and_missing_reference(
     from src.core import tasks
     from src.db import get_session
 
-    monkeypatch.setattr(tasks, "MEDIA_DIR", tmp_path)
+    monkeypatch.setattr("src.core.jobs.integrity.MEDIA_DIR", tmp_path)
     old_orphan = tmp_path / "old.mp3"
     old_orphan.write_bytes(b"old")
     os.utime(old_orphan, (1, 1))
@@ -166,7 +166,7 @@ async def test_validate_invalid_tracks_updates_or_marks_missing(
                 raise NotFound()
             return {"artists": [{"name": "Repaired artist"}], "album": {"name": "Repaired album", "id": "album", "images": []}}
 
-    monkeypatch.setattr(tasks, "_spotify_metadata_client", Spotify)
+    monkeypatch.setattr("src.core.jobs.integrity._spotify_metadata_client", Spotify)
     with get_session() as session:
         session.add_all([
             Track(spotify_uri="spotify:track:repair", spotify_id="repair", title="Repair", artist="", album=""),
