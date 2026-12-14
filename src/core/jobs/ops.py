@@ -1,10 +1,63 @@
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Any
 
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.jobs._common import logger
 
+_YTDLP_TIER_METHODS = ("tier2_ytdlp_ytm", "tier4_ytdlp_youtube")
+_TIER_DEGRADED_RATE = 0.5
+_TIER_MIN_SAMPLES = 20
+
+
+def _probe_ytdlp() -> bool:
+    """Smoke-test the installed yt_dlp copy (import + YoutubeDL init)."""
+    try:
+        import yt_dlp
+
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}):
+            pass
+        return True
+    except Exception as exc:  # noqa: BLE001 - probe must report ANY broken install
+        logger.warning("[YTDLP] probe failed: %s", exc)
+        return False
+
+
+def _tier_success_rate_24h() -> Optional[float]:
+    """Tier2/4 attempt success rate over 24h, or None when data is thin."""
+    try:
+        from src.db import get_session
+        from src.models import DownloadAttempt
+
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        with get_session() as session:
+            rows = (
+                session.query(DownloadAttempt.success)
+                .filter(
+                    DownloadAttempt.attempted_at >= cutoff,
+                    DownloadAttempt.method.in_(_YTDLP_TIER_METHODS),
+                )
+                .all()
+            )
+    except (SQLAlchemyError, RuntimeError, OSError) as exc:
+        logger.debug("[YTDLP] tier success-rate probe skipped: %s", exc)
+        return None
+    if len(rows) < _TIER_MIN_SAMPLES:
+        return None
+    return sum(1 for (ok,) in rows if ok) / len(rows)
+
+
+def _notify(title: str, detail: str) -> None:
+    try:
+        from src.services.notify import notify_failure
+
+        notify_failure(title, detail=detail)
+    except (ImportError, RuntimeError, OSError, ValueError) as exc:
+        logger.debug("[YTDLP] notify skipped: %s", exc)
+
+
 def update_ytdlp() -> Optional[dict[str, Any]]:
-    """Daily yt-dlp drift check against PyPI (no in-place upgrade).
+    """Daily yt-dlp drift check against PyPI (no in-place upgrade) + canary.
 
     yt-dlp breaks against YouTube changes every few weeks (Tier 2/4 went to
     100% failure once, 2026-08-25). The old job ran ``pip install --upgrade``
@@ -14,7 +67,13 @@ def update_ytdlp() -> Optional[dict[str, Any]]:
     requirements.txt pin anyway. Instead, report drift loudly so the operator
     bumps the pin and rebuilds.
 
-    Returns ``{"installed", "latest", "drift"}``, or None if PyPI is unreachable.
+    Canary additions (T8): probe the installed copy, alert via webhook on
+    drift / probe failure / Tier2+4 success-rate collapse. Rollback for a bad
+    pin bump is: restore the previous yt-dlp pin in requirements.txt and
+    rebuild the daemon/scheduler images.
+
+    Returns ``{"installed", "latest", "drift", "probe_ok",
+    "tier_success_rate_24h"}``, or None if PyPI is unreachable.
     """
     import requests
     import yt_dlp.version
@@ -28,6 +87,8 @@ def update_ytdlp() -> Optional[dict[str, Any]]:
         logger.info("[YTDLP] PyPI version check skipped: %s", exc)
         return None
 
+    probe_ok = _probe_ytdlp()
+    rate = _tier_success_rate_24h()
     drift = latest != installed
     if drift:
         logger.warning(
@@ -35,6 +96,30 @@ def update_ytdlp() -> Optional[dict[str, Any]]:
             "and rebuild the daemon image",
             installed, latest,
         )
+        _notify(
+            "yt-dlp drift",
+            f"installed {installed}, PyPI {latest}. Bump the pin in "
+            f"requirements.txt and rebuild. probe_ok={probe_ok}",
+        )
     else:
         logger.info("[YTDLP] up to date (%s)", installed)
-    return {"installed": installed, "latest": latest, "drift": drift}
+    if not probe_ok:
+        _notify(
+            "yt-dlp probe failed",
+            f"Installed yt_dlp {installed} failed its smoke probe; "
+            "Tier2/4 downloads will fail until the image is rebuilt.",
+        )
+    if rate is not None and rate < _TIER_DEGRADED_RATE:
+        _notify(
+            "yt-dlp tiers degraded",
+            f"Tier2/4 success rate {rate:.0%} over 24h (installed {installed}, "
+            f"latest {latest}). If this followed a pin bump, roll back the "
+            "yt-dlp pin in requirements.txt and rebuild.",
+        )
+    return {
+        "installed": installed,
+        "latest": latest,
+        "drift": drift,
+        "probe_ok": probe_ok,
+        "tier_success_rate_24h": rate,
+    }
