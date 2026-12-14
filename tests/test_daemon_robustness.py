@@ -276,10 +276,9 @@ def test_build_deep_health_payload_reports_media_and_spotify_auth_failures(
 def test_download_progress_alerts_after_two_stale_checks(daemon_module, monkeypatch, tmp_path):
     tasks = daemon_module.tasks
     state_path = tmp_path / "download_progress_alert_state.json"
-    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr("src.core.jobs.pipeline._download_progress_alert_state_path", lambda: state_path)
     monkeypatch.setattr(
-        tasks,
-        "get_download_liveness",
+        "src.core.jobs.pipeline.get_download_liveness",
         lambda **_kwargs: {
             "downloads_disabled": False,
             "pending": 25,
@@ -343,8 +342,8 @@ def test_download_progress_monitor_ignores_ineligible_queue(
     tasks = daemon_module.tasks
     state_path = tmp_path / "download_progress_alert_state.json"
     state_path.write_text(json.dumps({"stale_checks": 1, "alerted": False}))
-    monkeypatch.setattr(tasks, "_download_progress_alert_state_path", lambda: state_path)
-    monkeypatch.setattr(tasks, "get_download_liveness", lambda **_kwargs: liveness)
+    monkeypatch.setattr("src.core.jobs.pipeline._download_progress_alert_state_path", lambda: state_path)
+    monkeypatch.setattr("src.core.jobs.pipeline.get_download_liveness", lambda **_kwargs: liveness)
     notify = MagicMock()
     monkeypatch.setattr("src.services.notify.notify_failure", notify)
 
