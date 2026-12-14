@@ -330,7 +330,7 @@ gzip -dc backups/musicstream_<TS>.sql.gz | psql -U musicstream -d musicstream   
 `lb_history_sync` daily 04:30 ·
 `integrity_check` Wed/Sun 05:00 · `db_backup` daily 05:00 · `backup_restore_verify` monthly on
 day 1 at 06:00 · `download_attempt_prune` daily 05:30 · `token_probe` hourly · `upgrade_pass`
-Sat 02:00 · `discover_weekly` Mon 06:00 · `ytdlp_update` daily 07:00 (PyPI drift check only — logs a
+Sat 02:00 · `discover_weekly` daily 06:30 · `ytdlp_update` daily 07:00 (PyPI drift check only — logs a
 warning to bump the `requirements.txt` pin and rebuild; it no longer pip-installs) · `tracemalloc_dump` hourly.
 `orphan_file_inventory` runs every `ORPHAN_INVENTORY_INTERVAL_DAYS` days (default 7); set the
 environment variable to another positive number to change the interval. All interval jobs use

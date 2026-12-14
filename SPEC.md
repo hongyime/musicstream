@@ -175,7 +175,7 @@ V13 token age > TOKEN_WARN_HOURS ∧ refresh-fail → alert webhook + /auth/stat
 | T20 | x      | bulk-UPDATE upgrade pass + Sat 02:00 cron + POST /upgrade-pass; UPGRADE_PASS_LIMIT=500 trickle cap (mass-requeue incident 2026-08-25 → restored) | V11,V7 |
 | T21 | x      | DiscoverWeekly fetcher: /user/{u}/playlists (+/createdfor) + /playlist/{mbid} JSPF; real API shape is top-level `playlists` with nested `playlist.identifier` (payload-wrapped shape was a parser bug found 2026-12-13, fixed with Daily Jams kind) | V9 |
 | T22 | x      | migration 0006 kind column; resolver MBID → fuzzy±5s → synthetic mb:{mbid} track (repo convention, not lb:recording:) via _ingest_recommendation(kind=…) | V9 |
-| T23 | x      | Mon 06:00 cron + POST /discover-weekly; fixture-pinned offline tests | V8,V9 |
+| T23 | x      | Daily 06:30 cron (was Mon-only; daily is idempotent, catches Daily Jams + missed Mondays) + POST /discover-weekly; fixture-pinned offline tests | V8,V9 |
 | T24 | x      | GET /library?q/artist/album/format/status/page — ILIKE search at personal scale (trgm idx deferred, not needed <150k rows) | §W3.I |
 | T25 | x      | FE Library tab: debounced search + format/status filters + pager + Unblock on blocked rows | §W3.I,V7 |
 | T26 | x      | FE Block button on failed rows + degraded-token banner from auth-status | V12,V7 |
