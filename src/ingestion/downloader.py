@@ -1039,6 +1039,11 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
             tiers = [t for t in tiers if t[0] != "tier1_spotiflac"]
             logger.debug("Tier1 skipped for backlog track %d (TIER1_PRIORITY_ONLY)", track.id)
 
+        if os.environ.get("ENABLE_TIER4", "true").lower() not in ("1", "true", "yes", "on"):
+            if any(t[0] == "tier4_ytdlp_youtube" for t in tiers):
+                logger.debug("Tier4 skipped for track %d (ENABLE_TIER4=false)", track.id)
+            tiers = [t for t in tiers if t[0] != "tier4_ytdlp_youtube"]
+
         failure_reasons: list[str] = []
         for method_name, tier_fn in tiers:
             if (
