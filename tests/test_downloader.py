@@ -1821,6 +1821,24 @@ class TestPriorityLane:
 
         tier1.assert_not_called()
 
+    def test_tier4_skipped_when_disabled(self, session, monkeypatch):
+        monkeypatch.setenv("ENABLE_TIER4", "false")
+        track = _make_track(session, "spotify:track:no_tier4")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = False
+
+        with patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
+             patch.object(orch, "_tier4_ytdlp_youtube", return_value=None) as tier4, \
+             patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None):
+            assert orch.download_track(track, session) is False
+
+        tier4.assert_not_called()
+        methods = [row.method for row in session.query(DownloadAttempt).filter_by(
+            track_id=track.id, success=False,
+        ).filter(DownloadAttempt.method != "pipeline_pass").all()]
+        assert methods == ["tier2_ytdlp_ytm", "tier5_ytdlp_soundcloud"]
+
     def test_tier1_runs_for_priority_track(self, session, monkeypatch):
         monkeypatch.setenv("TIER1_PRIORITY_ONLY", "true")
         track = _make_track(session, "spotify:track:lane_priority")
