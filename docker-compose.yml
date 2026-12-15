@@ -264,7 +264,7 @@ services:
       - LIBRESPOT_CREDENTIALS_FILE=/app/data/librespot_credentials.json
       - ACOUSTID_API_KEY=${ACOUSTID_API_KEY}
       - DISABLE_DOWNLOADS=${DISABLE_DOWNLOADS:-}
-      - LIBRESPOT_INTER_TRACK_SLEEP=5
+      - LIBRESPOT_INTER_TRACK_SLEEP=${LIBRESPOT_INTER_TRACK_SLEEP:-5}
     volumes:
       - ${EXTERNAL_MEDIA_DRIVE}:/media
       - ./logs:/app/logs
