@@ -1,4 +1,7 @@
 # STATE
+## Deployed 2026-12-15 — throughput/priority (PR #194 `f01a978`)
+- Live env verified in scheduler container: MAX_CONCURRENT_WORKERS=6, TIER1_PRIORITY_ONLY=true. Discovery: prod .env already had ENABLE_TIER1=false, so Tier1 gating is dormant future-proofing; real levers were workers 2->6, batch pause 10s->3s, priority lanes, tier0 sleep 10s->5s.
+- Early live read (first ~15m): daemon batches of 6 every ~110s (vs 2-track batches before), liked/playlist downloads disproportionate vs artist backlog, tier0 successes flowing. Sustained-rate verdict needs hours of burn-rate data; at check time burn-rate recent=92/hr, ETA ~533d at recent rate. Ingestion adds ~10k pending/day (artist expansion) vs ~1.2k/day downloads - backlog growth is ingestion-driven.
 ## Throughput + priority-lane work (2026-12-15, branch feat/throughput-priority)
 - Diagnosis (live): MAX_CONCURRENT_WORKERS was 2; Tier1 SpotiFLAC first in pooled chain at 7.2% lifetime success behind a global serial semaphore; batch pause 10s/batch; backlog grows ~10k/day (artist expansion) vs ~1.2k/day downloads; liked/playlist pending is only ~7.6k join rows.
 - Changes: priority lane (liked/playlist EXISTS first, id cursors per lane, both sweeps); TIER1_PRIORITY_ONLY env gate (backlog skips Tier1; prod .env=true); workers 2->6 (host .env, compose default, .env.example; scheduler memory 2048M->3072M); batch pause 10s->3s at >=6 workers; tier0 inter-track sleep 10s->5s via compose env.
