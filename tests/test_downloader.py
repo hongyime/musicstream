@@ -1894,3 +1894,91 @@ class TestPriorityLane:
         finally:
             s.close()
             eng.dispose()
+
+
+class TestPipelinedTier0Sweep:
+    """Encode must overlap the next track's stream (serial session only)."""
+
+    def test_encode_overlaps_next_stream(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+        from threading import Event, Lock
+
+        from src.ingestion import downloader as dl
+
+        eng = create_engine(f"sqlite:///{tmp_path / 'pipe.db'}",
+                            connect_args={"check_same_thread": False, "timeout": 30})
+        Base.metadata.create_all(eng)
+        Session_ = sessionmaker(bind=eng)
+        s = Session_()
+        tracks = []
+        for i in range(3):
+            t = Track(spotify_uri=f"spotify:track:pipe_{i}", title=f"P{i}", artist="A",
+                      status=TrackStatus.PENDING.value, spotify_id=f"sid{i}")
+            s.add(t)
+            tracks.append(t)
+        s.commit()
+        ids = [t.id for t in tracks]
+
+        @contextmanager
+        def fake_get_session():
+            inner = Session_()
+            try:
+                yield inner
+            finally:
+                inner.close()
+
+        monkeypatch.setattr("src.db.get_session", fake_get_session)
+        monkeypatch.setattr(dl, "LIBRESPOT_AVAILABLE", True)
+        monkeypatch.setenv("LIBRESPOT_INTER_TRACK_SLEEP", "0")
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._daemon_run_id = None
+        lock = Lock()
+        events: list[str] = []
+        stream2_started = Event()
+        encode1_done = Event()
+        state = {"in_stream": 0, "max_in_stream": 0}
+
+        def fake_stream(track):
+            with lock:
+                state["in_stream"] += 1
+                state["max_in_stream"] = max(state["max_in_stream"], state["in_stream"])
+                events.append(f"stream{track.id}")
+                n = len([e for e in events if e.startswith("stream")])
+            if n >= 2:
+                stream2_started.set()
+            with lock:
+                state["in_stream"] -= 1
+            return (f"/tmp/pipe_{track.id}.ogg", None)
+
+        def fake_encode(track, ogg_path):
+            with lock:
+                events.append(f"encode{track.id}")
+            if track.id == ids[0]:
+                assert stream2_started.wait(timeout=10), "encode 1 must overlap stream 2"
+                encode1_done.set()
+            return f"/tmp/pipe_{track.id}.mp3"
+
+        finished: list[int] = []
+
+        def fake_finish(track, sess, path, method_name, owner):
+            finished.append(track.id)
+            track.status = TrackStatus.DOWNLOADED.value
+            sess.commit()
+            return True
+
+        orch._tier0_stream = fake_stream
+        orch._tier0_encode = fake_encode
+        orch._finish_downloaded_file = fake_finish
+
+        try:
+            downloaded, failed = orch.download_pending_librespot_pipelined(
+                s, max_seconds=60, max_tracks=3, encode_workers=2,
+            )
+            assert (downloaded, failed) == (3, 0)
+            assert state["max_in_stream"] == 1, "streams must stay serial (one session)"
+            assert events.index(f"encode{ids[0]}") < events.index(f"stream{ids[1]}")
+            assert sorted(finished) == sorted(ids)
+        finally:
+            s.close()
+            eng.dispose()

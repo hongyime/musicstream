@@ -188,6 +188,32 @@ def _track_is_priority(session: Session, track_id: int) -> bool:
     return row is not None
 
 
+
+
+def _lane_page(session, cursors, limit, retry_cutoff, *, require_spotify_id=False):
+    """Next bounded page: priority lane first, then backlog (id cursors)."""
+    for lane in ("priority", "backlog"):
+        stmt = (
+            select(Track.id, Track.spotify_id, Track.title)
+            .where(
+                Track.id > cursors[lane],
+                Track.status == TrackStatus.PENDING.value,
+                Track.blocked.is_(False),  # §W3 V7
+                or_(Track.next_retry_at.is_(None), Track.next_retry_at <= retry_cutoff),
+            )
+            .order_by(Track.id)
+            .limit(limit)
+        )
+        if require_spotify_id:
+            stmt = stmt.where(Track.spotify_id.isnot(None), Track.spotify_id != "")
+        stmt = stmt.where(_priority_exists() if lane == "priority" else ~_priority_exists())
+        rows = list(session.execute(stmt))
+        if rows:
+            cursors[lane] = rows[-1][0]
+            return rows
+    return []
+
+
 class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMixin):
     """
     5-tier download orchestrator.
@@ -345,8 +371,6 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         _lane_cursors = {"priority": 0, "backlog": 0}
 
         def _next_chunk(_last_id: int = 0) -> list[int]:
-            # Priority lane first (liked/playlist sources), then backlog;
-            # independent id cursors per lane. Arg kept for caller compat.
             if deadline is not None and time.monotonic() >= deadline:
                 return []
             limit = _PENDING_CHUNK_SIZE
@@ -354,30 +378,9 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                 limit = min(limit, max_tracks - admitted)
             if limit <= 0:
                 return []
-            for lane in ("priority", "backlog"):
-                cursor = _lane_cursors[lane]
-                stmt = (
-                    select(Track.id)
-                    .where(
-                        Track.id > cursor,
-                        Track.status == TrackStatus.PENDING.value,
-                        Track.blocked.is_(False),  # §W3 V7
-                        or_(Track.next_retry_at.is_(None), Track.next_retry_at <= retry_cutoff),
-                    )
-                    .order_by(Track.id)
-                    .limit(limit)
-                )
-                if lane == "priority":
-                    stmt = stmt.where(_priority_exists())
-                else:
-                    stmt = stmt.where(~_priority_exists())
-                ids = list(session.execute(stmt).scalars())
-                if ids:
-                    _lane_cursors[lane] = ids[-1]
-                    session.commit()
-                    return ids
+            rows = _lane_page(session, _lane_cursors, limit, retry_cutoff)
             session.commit()
-            return []
+            return [row[0] for row in rows]
 
         chunk = _next_chunk(0)
         if not chunk:
@@ -521,34 +524,9 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         _lane_cursors = {"priority": 0, "backlog": 0}
 
         def _next_page(limit: int) -> list[Any]:
-            for lane in ("priority", "backlog"):
-                stmt = (
-                    select(Track.id, Track.spotify_id, Track.title)
-                    .where(
-                        Track.id > _lane_cursors[lane],
-                        Track.status == TrackStatus.PENDING.value,
-                        Track.blocked.is_(False),  # §W3 V7
-                        Track.spotify_id.isnot(None),
-                        Track.spotify_id != "",
-                        or_(
-                            Track.next_retry_at.is_(None),
-                            Track.next_retry_at <= retry_cutoff,
-                        ),
-                    )
-                    .order_by(Track.id)
-                    .limit(limit)
-                )
-                if lane == "priority":
-                    stmt = stmt.where(_priority_exists())
-                else:
-                    stmt = stmt.where(~_priority_exists())
-                rows = list(session.execute(stmt))
-                if rows:
-                    _lane_cursors[lane] = rows[-1][0]
-                    session.commit()
-                    return rows
+            rows = _lane_page(session, _lane_cursors, limit, retry_cutoff, require_spotify_id=True)
             session.commit()
-            return []
+            return rows
 
         def _librespot_one(track_id: int) -> bool:
             """Download one track via librespot in its OWN session — no cross-thread
@@ -659,6 +637,209 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         )
         return downloaded, failed
 
+    def download_pending_librespot_pipelined(
+        self,
+        session: Session,
+        per_track_timeout: float = 90.0,
+        max_seconds: float = 600.0,
+        *,
+        deadline: float | None = None,
+        max_tracks: int = 0,
+        encode_workers: int = 3,
+    ) -> tuple[int, int]:
+        """Tier0 sweep with encode pipelining (T5.2 follow-up).
+
+        Only the streaming step is serial (one librespot session/account);
+        the CPU-bound encode + tag/organise finish runs on a small pool so
+        track N+1 streams while track N encodes. The legacy serial sweep
+        (download_pending_librespot) remains for daemon/scheduler paths.
+        """
+        if max_seconds <= 0:
+            max_seconds = float(os.environ.get("LIBRESPOT_SWEEP_MAX_SECONDS", "7200"))
+        if not LIBRESPOT_AVAILABLE:
+            logger.info("librespot not available; skipping pipelined sweep.")
+            return 0, 0
+
+        from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+        from src.db import get_session
+
+        max_tracks = max(0, int(max_tracks))
+        retry_cutoff = _utcnow()
+        sweep_start = time.monotonic()
+        admitted = 0
+        downloaded = 0
+        failed = 0
+        inter_track_sleep = float(os.environ.get("LIBRESPOT_INTER_TRACK_SLEEP", "10"))
+        last_stream_done: float | None = None
+        cursors = {"priority": 0, "backlog": 0}
+        encode_futures: list[Any] = []
+
+        def _stream_one(track_id: int):
+            with get_session() as ws:
+                t = ws.get(Track, track_id)
+                if t is None or t.status != TrackStatus.PENDING.value:
+                    return (None, None, None, None)
+                begun = self._begin_download(t, ws)
+                if begun is None:
+                    return (None, None, None, None)
+                owner, heartbeat = begun
+                self._fail_tls.fail_reason = None
+                ogg_path, reason = self._tier0_stream(t)
+                if ogg_path is None:
+                    try:
+                        if _librespot_kill_event.is_set():
+                            return (None, None, None, None)
+                        if not _renew_download_claim(ws, track_id, owner):
+                            return (None, None, None, None)
+                        reason = reason or getattr(self._fail_tls, "fail_reason", None) or te.UNKNOWN_TIER_FAIL
+                        self._record_attempt(
+                            ws, track_id, "tier0_librespot", error=reason, success=False,
+                        )
+                        t.attempt_count = (t.attempt_count or 0) + 1
+                        t.last_attempt_at = _utcnow()
+                        if _lock_current_download_claim(ws, track_id, owner):
+                            t.status = TrackStatus.PENDING.value
+                            _clear_download_claim(t)
+                            ws.flush()
+                        return (None, reason, None, None)
+                    finally:
+                        heartbeat.stop()
+                return (ogg_path, None, owner, heartbeat)
+
+        def _encode_and_finish(job) -> bool:
+            track_id, ogg_path, owner, heartbeat = job
+            try:
+                with get_session() as ws:
+                    t = ws.get(Track, track_id)
+                    if t is None:
+                        return False
+                    if not _renew_download_claim(ws, track_id, owner):
+                        logger.warning(
+                            "Track %d claim replaced before encode finish; discarding", track_id,
+                        )
+                        return False
+                    self._fail_tls.fail_reason = None
+                    mp3_path = self._tier0_encode(t, ogg_path)
+                    if mp3_path is None:
+                        reason = getattr(self._fail_tls, "fail_reason", None) or te.FFMPEG_FAIL
+                        self._record_attempt(
+                            ws, track_id, "tier0_librespot", error=reason, success=False,
+                        )
+                        t.attempt_count = (t.attempt_count or 0) + 1
+                        t.last_attempt_at = _utcnow()
+                        if _lock_current_download_claim(ws, track_id, owner):
+                            t.status = TrackStatus.PENDING.value
+                            _clear_download_claim(t)
+                            ws.flush()
+                        return False
+                    return self._finish_downloaded_file(t, ws, mp3_path, "tier0_librespot", owner)
+            except Exception as exc:
+                logger.error(
+                    "tier0 encode/finish failed for track %d: %s", track_id, exc, exc_info=True,
+                )
+                return False
+            finally:
+                if heartbeat is not None:
+                    heartbeat.stop()
+
+        encode_executor = ThreadPoolExecutor(
+            max_workers=max(1, encode_workers), thread_name_prefix="tier0-encode",
+        )
+        stream_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tier0-stream")
+        try:
+            while True:
+                if _shutting_down.is_set():
+                    logger.warning("Shutdown requested; aborting pipelined sweep.")
+                    break
+                now = time.monotonic()
+                if now - sweep_start >= max_seconds or (deadline is not None and now >= deadline):
+                    break
+                limit = _PENDING_CHUNK_SIZE
+                if max_tracks:
+                    limit = min(limit, max_tracks - admitted)
+                if limit <= 0:
+                    break
+                rows = _lane_page(session, cursors, limit, retry_cutoff, require_spotify_id=True)
+                session.commit()
+                if not rows:
+                    break
+                stop_after_page = False
+                for track_id, _sid, track_title in rows:
+                    if _shutting_down.is_set():
+                        stop_after_page = True
+                        break
+                    now = time.monotonic()
+                    if last_stream_done is not None and inter_track_sleep > 0:
+                        remaining_sleep = inter_track_sleep - (now - last_stream_done)
+                        if remaining_sleep > 0:
+                            if (
+                                now - sweep_start + remaining_sleep >= max_seconds
+                                or (deadline is not None and now + remaining_sleep >= deadline)
+                            ):
+                                stop_after_page = True
+                                break
+                            time.sleep(remaining_sleep)
+                            now = time.monotonic()
+                    if now - sweep_start >= max_seconds or (deadline is not None and now >= deadline):
+                        stop_after_page = True
+                        break
+                    admitted += 1
+                    try:
+                        future = stream_executor.submit(_stream_one, track_id)
+                        try:
+                            ogg_path, _reason, owner, heartbeat = future.result(timeout=per_track_timeout)
+                        except FuturesTimeout:
+                            future.cancel()
+                            logger.warning(
+                                "librespot per-track timeout (%.0fs) for track %d ('%s')",
+                                per_track_timeout, track_id, track_title,
+                            )
+                            _librespot_kill_event.set()
+                            librespot_session.reset_session()
+                            try:
+                                future.result(timeout=_LIBRESPOT_KILL_GRACE_S)
+                            except Exception:  # noqa: BLE001 - grace timeout or worker error
+                                pass
+                            self._record_librespot_timeout(track_id)
+                            _librespot_kill_event.clear()
+                            failed += 1
+                            last_stream_done = time.monotonic()
+                            continue
+                        last_stream_done = time.monotonic()
+                        if ogg_path is None:
+                            failed += 1
+                        else:
+                            encode_futures.append(encode_executor.submit(
+                                _encode_and_finish, (track_id, ogg_path, owner, heartbeat),
+                            ))
+                    except Exception as exc:
+                        logger.error("pipelined sweep stream error for track %d: %s", track_id, exc, exc_info=True)
+                        failed += 1
+                        last_stream_done = time.monotonic()
+                    if max_tracks and admitted >= max_tracks:
+                        stop_after_page = True
+                        break
+                if (
+                    stop_after_page
+                    or len(rows) < limit
+                    or admitted >= max_tracks > 0
+                    or _shutting_down.is_set()
+                    or time.monotonic() - sweep_start >= max_seconds
+                    or (deadline is not None and time.monotonic() >= deadline)
+                ):
+                    break
+        finally:
+            stream_executor.shutdown(wait=True)
+            encode_results = [f.result() for f in encode_futures]
+            encode_executor.shutdown(wait=True)
+        downloaded += sum(1 for r in encode_results if r)
+        failed += sum(1 for r in encode_results if not r)
+        logger.info(
+            "librespot pipelined sweep done: downloaded=%d failed=%d elapsed=%.0fs",
+            downloaded, failed, time.monotonic() - sweep_start,
+        )
+        return downloaded, failed
+
     def download_track(self, track: Track, session: Session, tiers_override=None) -> bool:
         """
         Run the tier chain for a single track.
@@ -687,11 +868,12 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                 heartbeat.stop()
                 del _claim_heartbeat_local.current
 
-    def _download_track_inner(self, track: Track, session: Session, tiers_override=None) -> bool:
+    def _begin_download(self, track: Track, session: Session):
+        """Atomically claim a pending track; return (owner, heartbeat) or None."""
         # Atomic claim (audit #12): convert from "set status; flush" (which
         # any two workers could both win) to a conditional UPDATE that only
         # succeeds if the row is STILL pending. If rowcount==0 another
-        # worker beat us — return False so the caller skips it.
+        # worker beat us — return None so the caller skips it.
         now = _utcnow()
         owner = _claim_owner()
         result = session.execute(
@@ -716,13 +898,119 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                 track.id,
             )
             session.rollback()
-            return False
+            return None
         session.commit()
         # Refresh the in-memory ORM object so subsequent reads see DOWNLOADING.
         session.refresh(track)
         heartbeat = _DownloadClaimHeartbeat(track.id, owner)
         _claim_heartbeat_local.current = heartbeat
         heartbeat.start()
+        return owner, heartbeat
+
+    def _finish_downloaded_file(self, track, session, path, method_name, owner) -> bool:
+        """Record success, tag, organise and finalise a downloaded file."""
+        self._record_attempt(
+            session, track.id, method_name, error=None, success=True
+        )
+        download_method = self._resolve_method_label(method_name, path)
+        track.download_method = download_method
+        track.last_attempt_at = _utcnow()
+        session.commit()
+
+        # ── Tag the file (non-fatal: bad tags ≠ bad download) ──────
+        try:
+            self._tagger.tag_file(path, track, session)
+        except TaggingError as tag_exc:
+            logger.warning(
+                "Tagging failed for track %d ('%s'): %s — proceeding without full tags",
+                track.id, track.title, tag_exc,
+            )
+        except Exception as tag_exc:
+            logger.warning(
+                "Unexpected tagging error for track %d: %s",
+                track.id, tag_exc,
+                exc_info=True,
+            )
+
+        # ── Move file into media library (fatal: no file = no point) ─
+        try:
+            # B2: an upgrade_pass requeue still carries the old
+            # file. Let the organiser replace it at the same path,
+            # and drop it when the new file lands elsewhere (e.g.
+            # .mp3 -> .flac) BEFORE the cutoff transcode, or the
+            # transcode collides and writes "<name> (2).mp3".
+            prior_file_path = track.file_path
+            final_path = self._organiser.organise(
+                path,
+                track,
+                session,
+                replace_owned=bool(prior_file_path),
+                preserve_claim=True,
+                claim_owner=owner,
+            )
+            if prior_file_path and prior_file_path != final_path:
+                self._remove_superseded_file(session, track, prior_file_path)
+
+            # §W3 T19/V10: downgrade to QUALITY_CUTOFF after the
+            # lossless source is safely filed. Non-fatal on failure.
+            try:
+                from src.services.transcode import apply_quality_cutoff
+                final_path, _ = apply_quality_cutoff(final_path, track, session)
+            except Exception as tc_exc:
+                logger.warning(
+                    "Quality-cutoff step failed for track %d (non-fatal): %s",
+                    track.id, tc_exc,
+                )
+
+            # D: lyrics only after the cutoff, so the sidecar and
+            # embedded text land on the file that is kept.
+            try:
+                self._lyrics_fetcher().enrich(final_path, track)
+            except Exception as ly_exc:  # noqa: BLE001
+                logger.warning(
+                    "Lyrics step failed for track %d (non-fatal): %s",
+                    track.id, ly_exc,
+                )
+
+            if not _lock_current_download_claim(session, track.id, owner):
+                logger.warning(
+                    "Track %d claim was replaced during finalization; "
+                    "leaving the new owner's state untouched",
+                    track.id,
+                )
+                return False
+            track.status = TrackStatus.DOWNLOADED.value
+            _clear_download_claim(track)
+            self._record_pipeline_pass(session, track, "success", None)
+            session.flush()
+            logger.info(
+                "Track %d ('%s') delivered via %s → %s",
+                track.id, track.title, download_method, final_path,
+            )
+            return True
+        except OrganiserError as org_exc:
+            if not _lock_current_download_claim(session, track.id, owner):
+                logger.warning(
+                    "Track %d claim was replaced after organizer failure; "
+                    "leaving the new owner's state untouched",
+                    track.id,
+                )
+                return False
+            logger.error(
+                "Organiser failed for track %d ('%s'): %s",
+                track.id, track.title, org_exc,
+            )
+            track.status = TrackStatus.FAILED_VALIDATION.value
+            _clear_download_claim(track)
+            self._record_pipeline_pass(session, track, "validation_failure", str(org_exc)[:240])
+            session.flush()
+            return False
+
+    def _download_track_inner(self, track: Track, session: Session, tiers_override=None) -> bool:
+        begun = self._begin_download(track, session)
+        if begun is None:
+            return False
+        owner, _heartbeat = begun
 
         # A tier override is a partial provider sweep (currently librespot).
         # Failure in that sweep is not a complete pipeline pass.
@@ -778,102 +1066,7 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                             track.id, method_name,
                         )
                         return False
-                    self._record_attempt(
-                        session, track.id, method_name, error=None, success=True
-                    )
-                    download_method = self._resolve_method_label(method_name, path)
-                    track.download_method = download_method
-                    track.last_attempt_at = _utcnow()
-                    session.commit()
-
-                    # ── Tag the file (non-fatal: bad tags ≠ bad download) ──────
-                    try:
-                        self._tagger.tag_file(path, track, session)
-                    except TaggingError as tag_exc:
-                        logger.warning(
-                            "Tagging failed for track %d ('%s'): %s — proceeding without full tags",
-                            track.id, track.title, tag_exc,
-                        )
-                    except Exception as tag_exc:
-                        logger.warning(
-                            "Unexpected tagging error for track %d: %s",
-                            track.id, tag_exc,
-                            exc_info=True,
-                        )
-
-                    # ── Move file into media library (fatal: no file = no point) ─
-                    try:
-                        # B2: an upgrade_pass requeue still carries the old
-                        # file. Let the organiser replace it at the same path,
-                        # and drop it when the new file lands elsewhere (e.g.
-                        # .mp3 -> .flac) BEFORE the cutoff transcode, or the
-                        # transcode collides and writes "<name> (2).mp3".
-                        prior_file_path = track.file_path
-                        final_path = self._organiser.organise(
-                            path,
-                            track,
-                            session,
-                            replace_owned=bool(prior_file_path),
-                            preserve_claim=True,
-                            claim_owner=owner,
-                        )
-                        if prior_file_path and prior_file_path != final_path:
-                            self._remove_superseded_file(session, track, prior_file_path)
-
-                        # §W3 T19/V10: downgrade to QUALITY_CUTOFF after the
-                        # lossless source is safely filed. Non-fatal on failure.
-                        try:
-                            from src.services.transcode import apply_quality_cutoff
-                            final_path, _ = apply_quality_cutoff(final_path, track, session)
-                        except Exception as tc_exc:
-                            logger.warning(
-                                "Quality-cutoff step failed for track %d (non-fatal): %s",
-                                track.id, tc_exc,
-                            )
-
-                        # D: lyrics only after the cutoff, so the sidecar and
-                        # embedded text land on the file that is kept.
-                        try:
-                            self._lyrics_fetcher().enrich(final_path, track)
-                        except Exception as ly_exc:  # noqa: BLE001
-                            logger.warning(
-                                "Lyrics step failed for track %d (non-fatal): %s",
-                                track.id, ly_exc,
-                            )
-
-                        if not _lock_current_download_claim(session, track.id, owner):
-                            logger.warning(
-                                "Track %d claim was replaced during finalization; "
-                                "leaving the new owner's state untouched",
-                                track.id,
-                            )
-                            return False
-                        track.status = TrackStatus.DOWNLOADED.value
-                        _clear_download_claim(track)
-                        self._record_pipeline_pass(session, track, "success", None)
-                        session.flush()
-                        logger.info(
-                            "Track %d ('%s') delivered via %s → %s",
-                            track.id, track.title, download_method, final_path,
-                        )
-                        return True
-                    except OrganiserError as org_exc:
-                        if not _lock_current_download_claim(session, track.id, owner):
-                            logger.warning(
-                                "Track %d claim was replaced after organizer failure; "
-                                "leaving the new owner's state untouched",
-                                track.id,
-                            )
-                            return False
-                        logger.error(
-                            "Organiser failed for track %d ('%s'): %s",
-                            track.id, track.title, org_exc,
-                        )
-                        track.status = TrackStatus.FAILED_VALIDATION.value
-                        _clear_download_claim(track)
-                        self._record_pipeline_pass(session, track, "validation_failure", str(org_exc)[:240])
-                        session.flush()
-                        return False
+                    return self._finish_downloaded_file(track, session, path, method_name, owner)
 
                 else:
                     # Tier returned None without raising — soft failure, try next tier

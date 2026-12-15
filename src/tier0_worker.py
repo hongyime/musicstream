@@ -39,14 +39,21 @@ def main() -> None:
         logger.warning("Tier0 disabled (ENABLE_TIER0 off); worker idles. Set ENABLE_TIER0=true + Spotify Premium credentials to enable.")
 
     chunk_seconds = float(os.environ.get("TIER0_CHUNK_SECONDS", "600"))
+    pipelined = os.environ.get("TIER0_PIPELINED", "true").lower() in ("1", "true", "yes", "on")
+    encode_workers = int(os.environ.get("TIER0_ENCODE_WORKERS", "3"))
     orchestrator = DownloadOrchestrator()
     logger.info("Tier0 worker running (chunk=%ss).", chunk_seconds)
     while not is_shutting_down():
         try:
             with get_session() as session:
-                downloaded, failed = orchestrator.download_pending_librespot(
-                    session, max_seconds=chunk_seconds,
-                )
+                if pipelined:
+                    downloaded, failed = orchestrator.download_pending_librespot_pipelined(
+                        session, max_seconds=chunk_seconds, encode_workers=encode_workers,
+                    )
+                else:
+                    downloaded, failed = orchestrator.download_pending_librespot(
+                        session, max_seconds=chunk_seconds,
+                    )
         except Exception as exc:  # noqa: BLE001 - worker must survive a bad chunk
             logger.error("Tier0 chunk failed (continuing): %s", exc, exc_info=True)
             downloaded, failed = 0, 0
