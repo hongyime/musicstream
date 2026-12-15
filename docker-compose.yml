@@ -125,7 +125,7 @@ services:
       - DISABLE_DOWNLOADS=${DISABLE_DOWNLOADS:-}
       # Worker concurrency for parallel downloads (default: 12 - MAXIMUM SPEED 🚀)
       # 12 workers = 3x faster than original 4 workers. Monitor for rate limits!
-      - MAX_CONCURRENT_WORKERS=${MAX_CONCURRENT_WORKERS:-2}
+      - MAX_CONCURRENT_WORKERS=${MAX_CONCURRENT_WORKERS:-6}
       # Audit #6/#28: Bearer token enforced on all mutating endpoints.
       # Daemon refuses to start (503 on every protected route) unless this
       # is set, so it MUST be present in your .env.  See .env.example for
@@ -235,7 +235,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 2048M
+          memory: 3072M
     depends_on:
       postgres:
         condition: service_healthy
@@ -264,6 +264,7 @@ services:
       - LIBRESPOT_CREDENTIALS_FILE=/app/data/librespot_credentials.json
       - ACOUSTID_API_KEY=${ACOUSTID_API_KEY}
       - DISABLE_DOWNLOADS=${DISABLE_DOWNLOADS:-}
+      - LIBRESPOT_INTER_TRACK_SLEEP=5
     volumes:
       - ${EXTERNAL_MEDIA_DRIVE}:/media
       - ./logs:/app/logs

@@ -1,4 +1,8 @@
 # STATE
+## Throughput + priority-lane work (2026-12-15, branch feat/throughput-priority)
+- Diagnosis (live): MAX_CONCURRENT_WORKERS was 2; Tier1 SpotiFLAC first in pooled chain at 7.2% lifetime success behind a global serial semaphore; batch pause 10s/batch; backlog grows ~10k/day (artist expansion) vs ~1.2k/day downloads; liked/playlist pending is only ~7.6k join rows.
+- Changes: priority lane (liked/playlist EXISTS first, id cursors per lane, both sweeps); TIER1_PRIORITY_ONLY env gate (backlog skips Tier1; prod .env=true); workers 2->6 (host .env, compose default, .env.example; scheduler memory 2048M->3072M); batch pause 10s->3s at >=6 workers; tier0 inter-track sleep 10s->5s via compose env.
+- Tests: TestPriorityLane (tier1 skip/run + lane-first ordering) added; test_downloader 89 passed; ruff/mypy clean.
 ## Deployed 2026-12-14 — architecture plan T0-T10 (PR #192 `6040409` + tier0 lazy-class fix PR #193 `65c145d`)
 - Bryan full-send approved. All phases implemented/tested/committed per phase on feat/architecture-plan, PR #192 merged (CodeScene fail = owner-ignored advisory per precedent; CodeQL/openapi-diff fixed in-branch: signed HMAC session cookies, urlparse-validated login redirect, catch-all restored to schema). Full suite 613 passed, coverage 66% (floor raised 50->65), ruff/mypy clean.
 - Deploy: daemon+scheduler recreated on CI digest `sha256:eef356a0…50694` (sha-65c145d) via /tmp override; tier0 built locally from merged main (CI publish matrix builds only production target - known deviation). Postgres/yt-pot untouched. Scheduler migrated DB 0016->0018 (manual_jobs + pending index verified Index Only Scan on disposable PG first).

@@ -1702,7 +1702,7 @@ class TestDownloadPendingSweep:
             statement for statement in executed_sql
             if "tracks.status" in statement and "tracks.spotify_id" in statement
         ]
-        assert len(pending_queries) == 2, "three candidates must span two bounded pages"
+        assert 2 <= len(pending_queries) <= 4, "three candidates must span bounded lane pages"
         assert all("limit" in statement for statement in pending_queries)
 
 
@@ -1793,3 +1793,104 @@ class TestLyricsWiring:
         with patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None), \
              patch.object(orch, "_tier2_ytdlp_ytm", return_value="/tmp/y_ytm.mp3"):
             assert orch.download_track(track, session) is True
+
+
+class TestPriorityLane:
+    """Liked/playlist tracks must jump the pending queue (throughput plan)."""
+
+    def _liked_source(self, session):
+        from src.models import Source
+
+        src = Source(spotify_id="liked:testlane", name="Liked", source_type="liked")
+        session.add(src)
+        session.flush()
+        return src
+
+    def test_tier1_skipped_for_backlog_when_priority_only(self, session, monkeypatch):
+        monkeypatch.setenv("TIER1_PRIORITY_ONLY", "true")
+        track = _make_track(session, "spotify:track:lane_backlog")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = True
+
+        with patch.object(orch, "_tier1_spotiflac", return_value=None) as tier1, \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
+             patch.object(orch, "_tier4_ytdlp_youtube", return_value=None), \
+             patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None):
+            assert orch.download_track(track, session) is False
+
+        tier1.assert_not_called()
+
+    def test_tier1_runs_for_priority_track(self, session, monkeypatch):
+        monkeypatch.setenv("TIER1_PRIORITY_ONLY", "true")
+        track = _make_track(session, "spotify:track:lane_priority")
+        track.sources.append(self._liked_source(session))
+        session.flush()
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._rate_limiter = MagicMock()
+        orch._tier1_enabled = True
+
+        with patch.object(orch, "_tier1_spotiflac", return_value=None) as tier1, \
+             patch.object(orch, "_tier2_ytdlp_ytm", return_value=None), \
+             patch.object(orch, "_tier4_ytdlp_youtube", return_value=None), \
+             patch.object(orch, "_tier5_ytdlp_soundcloud", return_value=None):
+            assert orch.download_track(track, session) is False
+
+        tier1.assert_called_once_with(track)
+
+    def test_pending_sweep_processes_priority_lane_first(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+
+        from src.ingestion import downloader as dl
+        from src.models import Source
+
+        eng = create_engine(f"sqlite:///{tmp_path / 'lane.db'}",
+                            connect_args={"check_same_thread": False, "timeout": 30})
+        Base.metadata.create_all(eng)
+        Session_ = sessionmaker(bind=eng)
+        s = Session_()
+        backlog_ids = []
+        for i in range(3):
+            t = Track(spotify_uri=f"spotify:track:lane_b{i}", title="B", artist="A",
+                      status=TrackStatus.PENDING.value)
+            s.add(t)
+            s.flush()
+            backlog_ids.append(t.id)
+        priority = Track(spotify_uri="spotify:track:lane_p", title="P", artist="A",
+                         status=TrackStatus.PENDING.value)
+        s.add(priority)
+        s.flush()
+        priority.sources.append(Source(spotify_id="liked:lane", name="Liked", source_type="liked"))
+        s.commit()
+
+        @contextmanager
+        def fake_get_session():
+            inner = Session_()
+            try:
+                yield inner
+            finally:
+                inner.close()
+
+        seen: list[int] = []
+        monkeypatch.setattr(dl, "MAX_CONCURRENT", 1)
+        monkeypatch.setattr(dl, "_PENDING_CHUNK_SIZE", 2, raising=False)
+        monkeypatch.setattr(dl.time, "sleep", lambda seconds: None)
+        monkeypatch.setattr("src.db.get_session", fake_get_session)
+
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+
+        def finish_download(track, sess):
+            seen.append(track.id)
+            track.status = TrackStatus.DOWNLOADED.value
+            sess.commit()
+            return True
+
+        orch.download_track = finish_download
+        try:
+            downloaded, failed = orch.download_pending(s)
+            assert (downloaded, failed) == (4, 0)
+            assert seen[0] == priority.id, "priority lane must run before backlog ids"
+            assert sorted(seen) == sorted(backlog_ids + [priority.id])
+        finally:
+            s.close()
+            eng.dispose()
