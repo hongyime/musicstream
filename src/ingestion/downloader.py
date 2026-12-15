@@ -23,12 +23,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, cast
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from src.exceptions import OrganiserError, TaggingError
-from src.models import DownloadAttempt, Track, TrackStatus
+from src.models import DownloadAttempt, Source, Track, TrackStatus, track_sources
 from src.rate_limiter import (
     AdaptiveProviderLimiter,
     classify_provider_failure,
@@ -157,6 +157,35 @@ from src.ingestion.tiers.ytdlp import (  # noqa: E402,F401
     _YoutubeCookieWarningLogger,
     _yt_dlp_extractor_args,
 )
+
+
+PRIORITY_SOURCE_TYPES = ("liked", "playlist")
+
+
+def _priority_exists():
+    """Correlated EXISTS: track is linked to a liked/playlist source."""
+    return exists(
+        select(1).where(
+            and_(
+                track_sources.c.track_id == Track.id,
+                Source.id == track_sources.c.source_id,
+                Source.source_type.in_(PRIORITY_SOURCE_TYPES),
+            )
+        )
+    )
+
+
+def _track_is_priority(session: Session, track_id: int) -> bool:
+    row = session.execute(
+        select(track_sources.c.track_id)
+        .join(Source, Source.id == track_sources.c.source_id)
+        .where(
+            track_sources.c.track_id == track_id,
+            Source.source_type.in_(PRIORITY_SOURCE_TYPES),
+        )
+        .limit(1)
+    ).first()
+    return row is not None
 
 
 class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMixin):
@@ -313,7 +342,11 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         max_tracks = max(0, int(max_tracks))
         admitted = 0
 
-        def _next_chunk(last_id: int) -> list[int]:
+        _lane_cursors = {"priority": 0, "backlog": 0}
+
+        def _next_chunk(_last_id: int = 0) -> list[int]:
+            # Priority lane first (liked/playlist sources), then backlog;
+            # independent id cursors per lane. Arg kept for caller compat.
             if deadline is not None and time.monotonic() >= deadline:
                 return []
             limit = _PENDING_CHUNK_SIZE
@@ -321,21 +354,30 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                 limit = min(limit, max_tracks - admitted)
             if limit <= 0:
                 return []
-            ids = list(
-                session.execute(
+            for lane in ("priority", "backlog"):
+                cursor = _lane_cursors[lane]
+                stmt = (
                     select(Track.id)
                     .where(
-                        Track.id > last_id,
+                        Track.id > cursor,
                         Track.status == TrackStatus.PENDING.value,
                         Track.blocked.is_(False),  # §W3 V7
                         or_(Track.next_retry_at.is_(None), Track.next_retry_at <= retry_cutoff),
                     )
                     .order_by(Track.id)
                     .limit(limit)
-                ).scalars()
-            )
+                )
+                if lane == "priority":
+                    stmt = stmt.where(_priority_exists())
+                else:
+                    stmt = stmt.where(~_priority_exists())
+                ids = list(session.execute(stmt).scalars())
+                if ids:
+                    _lane_cursors[lane] = ids[-1]
+                    session.commit()
+                    return ids
             session.commit()
-            return ids
+            return []
 
         chunk = _next_chunk(0)
         if not chunk:
@@ -389,7 +431,7 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                         break
                     if batch_num:
                         # Reduced to 5 seconds for 10+ workers - balances speed + API safety
-                        delay_seconds = 5 if MAX_CONCURRENT >= 10 else 10
+                        delay_seconds = 3 if MAX_CONCURRENT >= 6 else (5 if MAX_CONCURRENT >= 10 else 10)
                         logger.debug("Pausing %d seconds before next batch...", delay_seconds)
                         time.sleep(delay_seconds)
                         if deadline is not None and time.monotonic() >= deadline:
@@ -469,7 +511,6 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         downloaded = 0
         failed = 0
         sweep_start = time.monotonic()
-        last_id = 0
         admitted = 0
         # Keep the account-wide delay between attempts, including across pages.
         inter_track_sleep = float(os.environ.get("LIBRESPOT_INTER_TRACK_SLEEP", "10"))
@@ -477,12 +518,14 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
 
         _lib_tiers = [("tier0_librespot", self._tier0_librespot)]
 
+        _lane_cursors = {"priority": 0, "backlog": 0}
+
         def _next_page(limit: int) -> list[Any]:
-            rows = list(
-                session.execute(
+            for lane in ("priority", "backlog"):
+                stmt = (
                     select(Track.id, Track.spotify_id, Track.title)
                     .where(
-                        Track.id > last_id,
+                        Track.id > _lane_cursors[lane],
                         Track.status == TrackStatus.PENDING.value,
                         Track.blocked.is_(False),  # §W3 V7
                         Track.spotify_id.isnot(None),
@@ -495,9 +538,17 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                     .order_by(Track.id)
                     .limit(limit)
                 )
-            )
+                if lane == "priority":
+                    stmt = stmt.where(_priority_exists())
+                else:
+                    stmt = stmt.where(~_priority_exists())
+                rows = list(session.execute(stmt))
+                if rows:
+                    _lane_cursors[lane] = rows[-1][0]
+                    session.commit()
+                    return rows
             session.commit()
-            return rows
+            return []
 
         def _librespot_one(track_id: int) -> bool:
             """Download one track via librespot in its OWN session — no cross-thread
@@ -529,7 +580,6 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                     "librespot pre-sweep page: %d candidates (per_track=%.0fs)",
                     len(pending), per_track_timeout,
                 )
-                page_last_id = pending[-1][0]
                 for track_id, _track_spotify_id, track_title in pending:
                     now = time.monotonic()
                     if _shutting_down.is_set():
@@ -601,7 +651,6 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
                     or (deadline is not None and time.monotonic() >= deadline)
                 ):
                     break
-                last_id = page_last_id
 
         elapsed = time.monotonic() - sweep_start
         logger.info(
@@ -691,6 +740,16 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         # Filter out disabled tiers
         if not self._tier1_enabled:
             tiers = [t for t in tiers if t[0] != "tier1_spotiflac"]
+        elif (
+            tiers_override is None
+            and os.environ.get("TIER1_PRIORITY_ONLY", "").lower() in ("1", "true", "yes", "on")
+            and not _track_is_priority(session, track.id)
+        ):
+            # Tier1 (SpotiFLAC) is globally serial and ~93% miss lifetime;
+            # backlog tracks skip straight to the faster tiers, priority
+            # (liked/playlist) tracks keep the FLAC-first attempt.
+            tiers = [t for t in tiers if t[0] != "tier1_spotiflac"]
+            logger.debug("Tier1 skipped for backlog track %d (TIER1_PRIORITY_ONLY)", track.id)
 
         failure_reasons: list[str] = []
         for method_name, tier_fn in tiers:
