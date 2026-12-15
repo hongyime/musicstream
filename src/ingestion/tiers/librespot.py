@@ -51,22 +51,20 @@ class LibrespotTierMixin:
         def _provider_limiter_instance(self) -> Any: ...
         def _is_content_error(self, *args: Any) -> bool: ...
         def _is_youtube_session_rate_limited(self, *args: Any) -> bool: ...
-    def _tier0_librespot(self, track: Track) -> Optional[str]:
-        """
-        Download directly from Spotify's CDN via librespot.
-        Streams OGG Vorbis (320kbps equivalent) and converts to MP3 320k via FFmpeg.
-        Requires SPOTIFY_USERNAME + SPOTIFY_PASSWORD on first run only; subsequent
-        runs use the stored credential blob at LIBRESPOT_CREDENTIALS_FILE.
-        Returns temp MP3 path or None.
+    def _tier0_stream(self, track: Track) -> tuple[Optional[str], Optional[str]]:
+        """Stream one track's OGG Vorbis to a temp file (session-serial part).
+
+        Returns (ogg_path, None) on success, (None, failure_reason) otherwise.
+        The caller owns the returned file and its per-call workdir.
         """
         if not LIBRESPOT_AVAILABLE:
             self._note_fail(te.NOT_AVAILABLE)
-            return None
+            return None, te.NOT_AVAILABLE
 
         if not track.spotify_id:
             logger.debug("Tier 0 skipped for track %d: no spotify_id", track.id)
             self._note_fail(te.NO_SOURCE_ID)
-            return None
+            return None, te.NO_SOURCE_ID
 
         # F4: pre-filter tracks that librespot consistently can't fetch.
         # Upstream issue #318 (RuntimeError: Cannot get alternative track) fires
@@ -80,7 +78,6 @@ class LibrespotTierMixin:
         _filter_unplayable = os.environ.get("LIBRESPOT_FILTER_UNPLAYABLE", "true").lower() == "true"
         if _filter_unplayable and track.title:
             _title_lower = track.title.lower()
-            # Only trigger on whole-word matches — "intronaut" should NOT match "intro".
             import re as _re
             _unplayable_patterns = (r"\bskit\b", r"\binterlude\b")
             if any(_re.search(p, _title_lower) for p in _unplayable_patterns):
@@ -89,13 +86,14 @@ class LibrespotTierMixin:
                     track.id, track.title,
                 )
                 self._note_fail(te.NONMUSIC_SKIP)
-                return None
+                return None, te.NONMUSIC_SKIP
 
         out_dir: Optional[str] = None
         streaming_permit = self._provider_limiter_instance().acquire(
             "spotify_streaming", enforce=False,
         )
         assert streaming_permit is not None
+        _streamed = False
         try:
             _librespot_auth_ok = False
             with _LIBRESPOT_SEMAPHORE:
@@ -113,7 +111,6 @@ class LibrespotTierMixin:
                     None,
                 )
 
-                # Write OGG Vorbis to temp file
                 out_dir = os.path.join(TEMP_DIR, f"librespot_{track.id}_{uuid.uuid4().hex[:8]}")
                 os.makedirs(out_dir, exist_ok=True)
                 ogg_path = os.path.join(out_dir, f"{uuid.uuid4().hex}.ogg")
@@ -132,15 +129,59 @@ class LibrespotTierMixin:
                     streaming_permit = None
                     logger.warning("librespot: empty stream for track %d ('%s')", track.id, track.title)
                     self._note_fail(te.EMPTY_STREAM)
-                    return None
+                    return None, te.EMPTY_STREAM
 
             self._provider_limiter_instance().complete(streaming_permit, success=True)
             streaming_permit = None
+            _streamed = True
+            return ogg_path, None
 
-            # FFmpeg conversion is CPU-bound, not librespot-session-bound — release
-            # the semaphore here so the next worker can start streaming while this
-            # one transcodes.
-            # Convert OGG → MP3 320k
+        except Exception as exc:
+            if streaming_permit is not None:
+                self._provider_limiter_instance().complete(
+                    streaming_permit, success=False,
+                    failure_reason=classify_provider_failure(exc),
+                    retry_after_s=extract_retry_after(exc),
+                )
+                streaming_permit = None
+            exc_str = str(exc).lower()
+            is_unavailable = "librespot unavailable" in exc_str
+            is_alt_track_signal = "cannot get alternative track" in exc_str
+            is_auth_failure = not _librespot_auth_ok or any(
+                kw in exc_str for kw in ("auth", "credential", "login", "token", "unauthorized", "403", "invalid")
+            )
+
+            if is_unavailable:
+                self._note_fail(te.NOT_AVAILABLE)
+                return None, te.NOT_AVAILABLE
+
+            if is_alt_track_signal:
+                logger.info(
+                    "librespot: no playable variant for track %d ('%s') — cascading to next tier",
+                    track.id, track.title,
+                )
+                self._note_fail(te.REGION_UNAVAIL)
+                return None, te.REGION_UNAVAIL
+
+            logger.warning("librespot failed for track %d ('%s'): %s", track.id, track.title, exc)
+            # Only invalidate the session on auth failures or explicit auth signals.
+            if is_auth_failure:
+                librespot_session.reset_session()
+            reason = te.AUTH_FAILURE if is_auth_failure else te.STREAM_ERROR
+            self._note_fail(reason)
+            return None, reason
+        finally:
+            if streaming_permit is not None:
+                self._provider_limiter_instance().complete(
+                    streaming_permit, success=False, failure_reason="operation_aborted",
+                )
+            if not _streamed and out_dir is not None:
+                shutil.rmtree(out_dir, ignore_errors=True)
+
+    def _tier0_encode(self, track: Track, ogg_path: str) -> Optional[str]:
+        """Transcode a streamed OGG to MP3 320k and promote it out of the workdir."""
+        out_dir = os.path.dirname(ogg_path)
+        try:
             mp3_in_workdir = ogg_path.replace(".ogg", ".mp3")
             import subprocess as _sp
             ffmpeg_result = _sp.run(
@@ -167,72 +208,26 @@ class LibrespotTierMixin:
                 self._note_fail(te.FFMPEG_FAIL)
                 return None
 
-            # Promote MP3 OUT of the per-call workdir so the workdir can be
-            # cleaned in the finally block. Caller will move/rename this path
-            # again in the organiser stage.
             mp3_path = os.path.join(TEMP_DIR, f"librespot_{uuid.uuid4().hex}.mp3")
             shutil.move(mp3_in_workdir, mp3_path)
 
             logger.info("librespot: track %d ('%s') downloaded OK", track.id, track.title)
             return mp3_path
-
-        except Exception as exc:
-            if streaming_permit is not None:
-                self._provider_limiter_instance().complete(
-                    streaming_permit, success=False,
-                    failure_reason=classify_provider_failure(exc),
-                    retry_after_s=extract_retry_after(exc),
-                )
-                streaming_permit = None
-            # Distinguish between (a) genuine librespot/auth failures and (b)
-            # "Cannot get alternative track" — a benign upstream-issue-#318
-            # signal that THIS specific track has no playable variant for our
-            # account/region. Treating (b) as a regular failure poisons the
-            # circuit breaker (5 in a row → 30 min cooldown that locks tier 0
-            # for unrelated tracks) and floods the log with WARNINGs that
-            # aren't actually actionable. The track will cascade to tiers 1-5
-            # cleanly the same way our F4 pre-skip path handles it.
-            exc_str = str(exc).lower()
-            is_unavailable = "librespot unavailable" in exc_str
-            is_alt_track_signal = "cannot get alternative track" in exc_str
-            is_auth_failure = not _librespot_auth_ok or any(
-                kw in exc_str for kw in ("auth", "credential", "login", "token", "unauthorized", "403", "invalid")
-            )
-
-            if is_unavailable:
-                self._note_fail(te.NOT_AVAILABLE)
-                return None
-
-            if is_alt_track_signal:
-                # Log at INFO and DO NOT count against the circuit breaker.
-                # We DO still log it — operators want visibility into how many
-                # tracks are hitting this so they can correlate with Spotify
-                # catalogue changes — just not at WARN/ERROR severity.
-                logger.info(
-                    "librespot: no playable variant for track %d ('%s') — cascading to next tier",
-                    track.id, track.title,
-                )
-                self._note_fail(te.REGION_UNAVAIL)
-                return None
-
-            logger.warning("librespot failed for track %d ('%s'): %s", track.id, track.title, exc)
-            # Only invalidate the session on auth failures or explicit auth signals.
-            # Transient stream errors (IOError, empty chunk, decode error) don't
-            # mean the session is dead — nuking it on every blip forces expensive
-            # full re-auth on the next call.
-            if is_auth_failure:
-                librespot_session.reset_session()
-            self._note_fail(te.AUTH_FAILURE if is_auth_failure else te.STREAM_ERROR)
-            return None
         finally:
-            if streaming_permit is not None:
-                self._provider_limiter_instance().complete(
-                    streaming_permit, success=False, failure_reason="operation_aborted",
-                )
-            # Always remove the per-call workdir. Success path already moved
-            # the MP3 out of it; failure path leaves nothing worth keeping.
-            if out_dir is not None:
-                shutil.rmtree(out_dir, ignore_errors=True)
+            shutil.rmtree(out_dir, ignore_errors=True)
+
+    def _tier0_librespot(self, track: Track) -> Optional[str]:
+        """
+        Download directly from Spotify's CDN via librespot.
+        Streams OGG Vorbis (320kbps equivalent) and converts to MP3 320k via FFmpeg.
+        Requires SPOTIFY_USERNAME + SPOTIFY_PASSWORD on first run only; subsequent
+        runs use the stored credential blob at LIBRESPOT_CREDENTIALS_FILE.
+        Returns temp MP3 path or None.
+        """
+        ogg_path, _reason = self._tier0_stream(track)
+        if ogg_path is None:
+            return None
+        return self._tier0_encode(track, ogg_path)
 
     # ── Tier 2: yt-dlp + ytmusicapi ───────────────────────────────────────────
 
