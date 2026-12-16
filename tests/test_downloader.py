@@ -2064,3 +2064,38 @@ class TestTier1Circuit:
         assert orch._tier1_spotiflac(track) is not None
         assert sf._TIER1_CONSECUTIVE_FAILURES == 0
         assert sf._tier1_circuit_open() is False
+
+    def test_third_trip_escalates_to_long_sleep(self, session, monkeypatch):
+        orch, sf = self._orch(monkeypatch)
+        monkeypatch.setattr(sf, "_TIER1_CONSECUTIVE_TRIPS", 0)
+        monkeypatch.setenv("TIER1_CIRCUIT_THRESHOLD", "2")
+        monkeypatch.setenv("TIER1_CIRCUIT_COOLDOWN_S", "60")
+        monkeypatch.setenv("TIER1_CIRCUIT_LONG_SLEEP_S", "86400")
+        monkeypatch.setenv("TIER1_CIRCUIT_MAX_TRIPS", "3")
+
+        class FakeTime:
+            def __init__(self):
+                self.now = 1000.0
+
+            def monotonic(self):
+                return self.now
+
+        fake = FakeTime()
+        monkeypatch.setattr(sf, "time", fake)
+
+        def boom(**_kwargs):
+            raise RuntimeError("deezer down")
+
+        monkeypatch.setattr(sf, "_SpotiFLAC", boom)
+        track = _make_track(session, "spotify:track:circuit3")
+        track.spotify_id = "abc123"
+        session.flush()
+
+        for trip in (1, 2, 3):
+            assert orch._tier1_spotiflac(track) is None
+            assert orch._tier1_spotiflac(track) is None
+            assert sf._tier1_circuit_open() is True
+            if trip < 3:
+                assert sf._TIER1_CIRCUIT_OPEN_UNTIL == fake.now + 60
+                fake.now += 61
+        assert sf._TIER1_CIRCUIT_OPEN_UNTIL == fake.now + 86400
