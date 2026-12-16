@@ -143,6 +143,10 @@ def archive_manifest_scheduled() -> Optional[dict[str, Any]]:
     from src.scripts.archive_manifest import run_manifest
 
     output = Path(os.environ.get("ARCHIVE_MANIFEST_PATH", "/app/data/archive-manifest.jsonl"))
+    partial_path = output.with_name(output.name + ".partial")
+    if not partial_path.exists():
+        logger.info("[ARCHIVE] no in-progress partial manifest; nothing to resume")
+        return None
     output.parent.mkdir(parents=True, exist_ok=True)
     lock_path = output.with_name(output.name + ".lock")
     with lock_path.open("a") as lock_fh:
