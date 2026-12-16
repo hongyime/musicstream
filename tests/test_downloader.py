@@ -556,7 +556,7 @@ class TestSoundCloudCandidateValidation:
         track.download_method = "ytdlp_ytm"
         session.commit()  # upgrade_pass left it pending with file_path intact
 
-        temp_flac = tmp_path / "temp" / "abc_spotiflac_qobuz.flac"
+        temp_flac = tmp_path / "temp" / "abc_spotiflac_deezer.flac"
         temp_flac.parent.mkdir()
         temp_flac.write_bytes(b"lossless master")
 

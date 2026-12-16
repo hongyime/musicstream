@@ -245,18 +245,16 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         # Default also skips YouTube here because Tier 2/4 already cover YouTube
         # with a more controllable path. Keep Tier 1 focused on FLAC-capable
         # providers and only opt into spotiflac-youtube explicitly.
-        # Override with: SPOTIFLAC_SERVICES=qobuz,deezer,tidal,amazon,youtube
-        _raw_services = os.environ.get("SPOTIFLAC_SERVICES", "qobuz,deezer")
+        # Override with: SPOTIFLAC_SERVICES=deezer,tidal,amazon,youtube
+        _raw_services = os.environ.get("SPOTIFLAC_SERVICES", "deezer")
         requested_services = [
             s.strip().lower() for s in _raw_services.split(",") if s.strip()
-        ] or ["qobuz", "deezer"]
+        ] or ["deezer"]
 
-        qobuz_email = os.environ.get("QOBUZ_EMAIL", "").strip()
-        qobuz_password_md5 = os.environ.get("QOBUZ_PASSWORD_MD5", "").strip()
         filtered_services = []
         for service in requested_services:
-            if service == "qobuz" and (not qobuz_email or not qobuz_password_md5):
-                logger.info("Skipping SpotiFLAC provider qobuz: QOBUZ_EMAIL/QOBUZ_PASSWORD_MD5 not configured.")
+            if service == "qobuz":
+                logger.info("Skipping SpotiFLAC provider qobuz: removed by owner decision (never used).")
                 continue
             filtered_services.append(service)
 
@@ -1248,7 +1246,7 @@ class DownloadOrchestrator(LibrespotTierMixin, SpotiFLACTierMixin, YtdlpTiersMix
         Map internal tier name + file path to the canonical download_method label.
 
         Labels per spec:
-          spotiflac_qobuz | spotiflac_tidal | spotiflac_amazon |
+          spotiflac_tidal | spotiflac_amazon |
           spotiflac_deezer | spotiflac_youtube |
           ytdlp_ytm | ytdlp_yt | ytdlp_soundcloud
         """

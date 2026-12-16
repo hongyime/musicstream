@@ -114,8 +114,6 @@ services:
       - LISTENBRAINZ_TOKEN=${LISTENBRAINZ_TOKEN}
       - LISTENBRAINZ_USERNAME=${LISTENBRAINZ_USERNAME}
       - ACOUSTID_API_KEY=${ACOUSTID_API_KEY}
-      - QOBUZ_EMAIL=${QOBUZ_EMAIL}
-      - QOBUZ_PASSWORD_MD5=${QOBUZ_PASSWORD_MD5}
       # Tier 0: librespot (direct Spotify CDN — requires Premium account)
       # After first auth the credential blob is saved; password not needed again.
       - SPOTIFY_USERNAME=${SPOTIFY_USERNAME:-}
