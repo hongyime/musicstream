@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
+from src.api.pages import OPS
 from src.models import Base, DownloadAttempt, DownloadAttemptAggregate, Track
 
 TEST_TOKEN = "test_token_123"
@@ -535,6 +536,8 @@ async def test_login_page_public_and_glance_redirects(api_client: AsyncClient) -
     login = await api_client.get("/login")
     assert login.status_code == 200
     assert "Daemon login" in login.text
+    assert '<html lang="en">' in login.text
+    assert '<label for="token">Daemon API token</label>' in login.text
     assert "/auth/spotify/login" in login.text
 
     glance = await api_client.get("/", follow_redirects=False)
@@ -566,8 +569,24 @@ async def test_cookie_login_glance_and_csrf_guard(
     glance = await api_client.get("/")
     assert glance.status_code == 200
     assert "% complete" in glance.text
-    assert "Daily ops" in glance.text
-    assert "Re-login to Spotify" in glance.text
+    assert 'nav aria-label="Primary"' in glance.text
+    assert "Collection status" in glance.text
+    for view in ("Library", "Health", "Metrics", "Artwork", "History"):
+        assert view in glance.text
+    for _, actions in OPS:
+        for label, route, _ in actions:
+            assert label in glance.text
+            assert f'data-route="{route}"' in glance.text
+    for route in (
+        "/api/musicstream/library",
+        "/api/musicstream/health/timeline",
+        "/api/musicstream/metrics",
+        "/api/artwork-report",
+        "/api/artwork-refresh",
+        "/api/musicstream/listenbrainz-history",
+    ):
+        assert route in glance.text
+    assert 'aria-live="polite"' in glance.text
 
     blocked = await api_client.post("/api/musicstream/sync")
     assert blocked.status_code == 403
