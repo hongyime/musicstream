@@ -2000,3 +2000,67 @@ class TestPipelinedTier0Sweep:
         finally:
             s.close()
             eng.dispose()
+
+
+class TestTier1Circuit:
+    """Consecutive Tier1 failures open a cooldown circuit (backoff)."""
+
+    def _orch(self, monkeypatch):
+        from src.ingestion.tiers import spotiflac as sf
+
+        monkeypatch.setattr(sf, "_TIER1_CONSECUTIVE_FAILURES", 0)
+        monkeypatch.setattr(sf, "_TIER1_CIRCUIT_OPEN_UNTIL", 0.0)
+        monkeypatch.setenv("TIER1_CIRCUIT_THRESHOLD", "3")
+        monkeypatch.setenv("TIER1_CIRCUIT_COOLDOWN_S", "60")
+        orch = DownloadOrchestrator.__new__(DownloadOrchestrator)
+        orch._spotiflac_services = ["deezer"]
+        limiter = MagicMock()
+        limiter.acquire.return_value = object()
+        orch._provider_limiter_instance = lambda: limiter
+        return orch, sf
+
+    def test_circuit_opens_after_threshold_and_skips(self, session, monkeypatch):
+        orch, sf = self._orch(monkeypatch)
+        calls = []
+
+        def boom(**_kwargs):
+            calls.append(1)
+            raise RuntimeError("deezer down")
+
+        monkeypatch.setattr(sf, "_SpotiFLAC", boom)
+        track = _make_track(session, "spotify:track:circuit1")
+        track.spotify_id = "abc123"
+        session.flush()
+
+        for _ in range(3):
+            assert orch._tier1_spotiflac(track) is None
+        assert len(calls) == 3
+        assert sf._tier1_circuit_open() is True
+
+        orch._fail_tls.fail_reason = None
+        assert orch._tier1_spotiflac(track) is None
+        assert len(calls) == 3, "open circuit must not call the provider"
+        assert orch._fail_tls.fail_reason == "throttle_skip"
+
+    def test_success_resets_consecutive_failures(self, session, monkeypatch, tmp_path):
+        orch, sf = self._orch(monkeypatch)
+        calls = {"n": 0}
+
+        def flaky(url=None, output_dir=None, **_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                (Path(output_dir) / "x_deezer.flac").write_bytes(b"flacdata")
+                return
+            raise RuntimeError("deezer down")
+
+        monkeypatch.setattr(sf, "_SpotiFLAC", flaky)
+        monkeypatch.setattr(sf, "TEMP_DIR", str(tmp_path))
+        track = _make_track(session, "spotify:track:circuit2")
+        track.spotify_id = "abc123"
+        session.flush()
+
+        assert orch._tier1_spotiflac(track) is None
+        assert orch._tier1_spotiflac(track) is None
+        assert orch._tier1_spotiflac(track) is not None
+        assert sf._TIER1_CONSECUTIVE_FAILURES == 0
+        assert sf._tier1_circuit_open() is False

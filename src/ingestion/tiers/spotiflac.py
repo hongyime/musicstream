@@ -4,6 +4,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import uuid
 import inspect
 from typing import TYPE_CHECKING, Any, Optional
@@ -43,6 +44,41 @@ else:
 
 
 _SPOTIFLAC_SEMAPHORE = threading.Semaphore(1)
+
+# Tier1 circuit breaker (owner decision 2026-12-15): after
+# TIER1_CIRCUIT_THRESHOLD consecutive provider failures, skip Tier1 for
+# TIER1_CIRCUIT_COOLDOWN_S seconds instead of burning ~5-9s per track on a
+# dead upstream (Deezer's deezmate mirror returned 429 with 0/1167 successes
+# over 6h). Any success resets the counter.
+_TIER1_FAILURE_LOCK = threading.Lock()
+_TIER1_CONSECUTIVE_FAILURES = 0
+_TIER1_CIRCUIT_OPEN_UNTIL = 0.0
+
+
+def _tier1_circuit_open() -> bool:
+    with _TIER1_FAILURE_LOCK:
+        return time.monotonic() < _TIER1_CIRCUIT_OPEN_UNTIL
+
+
+def _tier1_record_failure() -> None:
+    global _TIER1_CONSECUTIVE_FAILURES, _TIER1_CIRCUIT_OPEN_UNTIL
+    threshold = int(os.environ.get("TIER1_CIRCUIT_THRESHOLD", "20"))
+    cooldown = float(os.environ.get("TIER1_CIRCUIT_COOLDOWN_S", "1800"))
+    with _TIER1_FAILURE_LOCK:
+        _TIER1_CONSECUTIVE_FAILURES += 1
+        if _TIER1_CONSECUTIVE_FAILURES >= threshold:
+            _TIER1_CIRCUIT_OPEN_UNTIL = time.monotonic() + cooldown
+            logger.warning(
+                "Tier1 circuit OPEN after %d consecutive failures; skipping for %.0fs",
+                _TIER1_CONSECUTIVE_FAILURES, cooldown,
+            )
+            _TIER1_CONSECUTIVE_FAILURES = 0
+
+
+def _tier1_record_success() -> None:
+    global _TIER1_CONSECUTIVE_FAILURES
+    with _TIER1_FAILURE_LOCK:
+        _TIER1_CONSECUTIVE_FAILURES = 0
 
 # Librespot serialisation — single Spotify streaming session per account, parallel
 # stream loads cause 90s timeouts and circuit-breaker trips. Force strictly serial
@@ -85,6 +121,11 @@ class SpotiFLACTierMixin:
         if not track.spotify_id:
             logger.debug("Tier 1 skipped for track %d: no spotify_id (LB-only track)", track.id)
             self._note_fail(te.NO_SOURCE_ID)
+            return None
+
+        if _tier1_circuit_open():
+            logger.debug("Tier1 circuit open; skipping track %d", track.id)
+            self._note_fail(te.THROTTLE_SKIP)
             return None
 
         permit = self._provider_limiter_instance().acquire("spotiflac")
@@ -130,6 +171,7 @@ class SpotiFLACTierMixin:
                                         if permit is not None:
                                             self._provider_limiter_instance().complete(permit, success=True)
                                         permit = None
+                                        _tier1_record_success()
                                         return labeled
                     except Exception as exc:
                         had_provider_error = True
@@ -143,6 +185,7 @@ class SpotiFLACTierMixin:
                 )
             permit = None
             self._note_fail("provider_error" if had_provider_error else te.NO_CANDIDATES)
+            _tier1_record_failure()
             return None
 
         except Exception as exc:
@@ -154,6 +197,7 @@ class SpotiFLACTierMixin:
             permit = None
             logger.debug("SpotiFLAC failed for track %d: %s", track.id, exc)
             self._note_fail(classify_provider_failure(exc))
+            _tier1_record_failure()
             return None
         finally:
             if permit is not None:
