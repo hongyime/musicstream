@@ -1,4 +1,6 @@
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional, Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -123,3 +125,37 @@ def update_ytdlp() -> Optional[dict[str, Any]]:
         "probe_ok": probe_ok,
         "tier_success_rate_24h": rate,
     }
+
+
+def archive_manifest_scheduled() -> Optional[dict[str, Any]]:
+    """Daily bounded archive-manifest resume (owner decision 2026-12-15).
+
+    The long detached manifest run dies whenever its container is
+    recreated; checkpoint/resume makes that safe, and this cron makes it
+    automatic. A flock on <output>.lock skips the tick if a manual
+    detached run is still going (concurrent writers would corrupt the
+    partial file).
+    """
+    import fcntl
+
+    from src.core.config import MEDIA_DIR
+    from src.db import get_session
+    from src.scripts.archive_manifest import run_manifest
+
+    output = Path(os.environ.get("ARCHIVE_MANIFEST_PATH", "/app/data/archive-manifest.jsonl"))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = output.with_name(output.name + ".lock")
+    with lock_path.open("a") as lock_fh:
+        try:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            logger.info("[ARCHIVE] manifest already running; skipping scheduled tick")
+            return None
+        max_seconds = float(os.environ.get("ARCHIVE_MANIFEST_MAX_SECONDS", "600"))
+        with get_session() as session:
+            result = run_manifest(
+                session, output, MEDIA_DIR,
+                max_seconds=max_seconds, resume=True,
+            )
+        logger.info("[ARCHIVE] scheduled manifest tick done: %s", result)
+        return result

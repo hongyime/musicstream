@@ -10,7 +10,7 @@ from src.core.jobs.discovery import (listenbrainz_discovery, orphan_file_invento
 from src.core.jobs.integrity import (integrity_check, _invalid_metadata_filter, _spotify_metadata_client, validate_invalid_tracks, _is_managed_path, _managed_regular_file, _managed_audio_file, cleanup_invalid_tracks, cleanup_orphans, full_integrity_check)
 from src.core.jobs.backups import (db_backup, _db_backup_locked, _gzip_intact, _backup_files, _prune_backups, prune_download_attempts, _stream_sql_into_psql, verify_backup_restore)
 from src.core.jobs.token import (_spotify_token_alert_state_path, _read_spotify_token_alert_state, _write_spotify_token_alert_state, _handle_spotify_token_probe_result, probe_spotify_token, refresh_spotify_token_if_expired, _default_token_refresher)
-from src.core.jobs.ops import (update_ytdlp)
+from src.core.jobs.ops import (update_ytdlp, archive_manifest_scheduled)
 from src.core.config import (  # noqa: F401  (patch compat)
     BACKUP_DIR,
     BACKUP_KEEP_COUNT,

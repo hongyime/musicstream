@@ -51,6 +51,7 @@ def register_jobs(scheduler: BackgroundScheduler, tasks: Any, *, monitor_progres
     )
     # §W3 T18/V13: hourly token early-warning probe.
     scheduler.add_job(tasks.probe_spotify_token, "interval", hours=1, id="token_probe", replace_existing=True, misfire_grace_time=GRACE)
+    scheduler.add_job(tasks.archive_manifest_scheduled, "cron", hour=3, id="archive_manifest", replace_existing=True, misfire_grace_time=GRACE)
     # §W3 T20: weekly quality-upgrade requeue before the next 4-hourly pipeline pass.
     scheduler.add_job(tasks.upgrade_pass_scheduled, "cron", day_of_week="sat", hour=2, id="upgrade_pass", replace_existing=True, misfire_grace_time=GRACE)
     # §W3 T23: troi generates weekly playlists on Mondays; daily runs are
