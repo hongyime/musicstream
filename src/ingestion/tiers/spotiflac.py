@@ -52,6 +52,7 @@ _SPOTIFLAC_SEMAPHORE = threading.Semaphore(1)
 # over 6h). Any success resets the counter.
 _TIER1_FAILURE_LOCK = threading.Lock()
 _TIER1_CONSECUTIVE_FAILURES = 0
+_TIER1_CONSECUTIVE_TRIPS = 0
 _TIER1_CIRCUIT_OPEN_UNTIL = 0.0
 
 
@@ -61,24 +62,35 @@ def _tier1_circuit_open() -> bool:
 
 
 def _tier1_record_failure() -> None:
-    global _TIER1_CONSECUTIVE_FAILURES, _TIER1_CIRCUIT_OPEN_UNTIL
+    global _TIER1_CONSECUTIVE_FAILURES, _TIER1_CONSECUTIVE_TRIPS, _TIER1_CIRCUIT_OPEN_UNTIL
     threshold = int(os.environ.get("TIER1_CIRCUIT_THRESHOLD", "20"))
     cooldown = float(os.environ.get("TIER1_CIRCUIT_COOLDOWN_S", "1800"))
+    long_sleep = float(os.environ.get("TIER1_CIRCUIT_LONG_SLEEP_S", "86400"))
+    max_trips = int(os.environ.get("TIER1_CIRCUIT_MAX_TRIPS", "3"))
     with _TIER1_FAILURE_LOCK:
         _TIER1_CONSECUTIVE_FAILURES += 1
         if _TIER1_CONSECUTIVE_FAILURES >= threshold:
-            _TIER1_CIRCUIT_OPEN_UNTIL = time.monotonic() + cooldown
-            logger.warning(
-                "Tier1 circuit OPEN after %d consecutive failures; skipping for %.0fs",
-                _TIER1_CONSECUTIVE_FAILURES, cooldown,
-            )
+            _TIER1_CONSECUTIVE_TRIPS += 1
+            if _TIER1_CONSECUTIVE_TRIPS >= max_trips:
+                _TIER1_CIRCUIT_OPEN_UNTIL = time.monotonic() + long_sleep
+                logger.warning(
+                    "Tier1 circuit OPEN (trip %d/%d, no successes): auto-disabled for %.0fs",
+                    _TIER1_CONSECUTIVE_TRIPS, max_trips, long_sleep,
+                )
+            else:
+                _TIER1_CIRCUIT_OPEN_UNTIL = time.monotonic() + cooldown
+                logger.warning(
+                    "Tier1 circuit OPEN after %d consecutive failures (trip %d/%d); skipping for %.0fs",
+                    _TIER1_CONSECUTIVE_FAILURES, _TIER1_CONSECUTIVE_TRIPS, max_trips, cooldown,
+                )
             _TIER1_CONSECUTIVE_FAILURES = 0
 
 
 def _tier1_record_success() -> None:
-    global _TIER1_CONSECUTIVE_FAILURES
+    global _TIER1_CONSECUTIVE_FAILURES, _TIER1_CONSECUTIVE_TRIPS
     with _TIER1_FAILURE_LOCK:
         _TIER1_CONSECUTIVE_FAILURES = 0
+        _TIER1_CONSECUTIVE_TRIPS = 0
 
 # Librespot serialisation — single Spotify streaming session per account, parallel
 # stream loads cause 90s timeouts and circuit-breaker trips. Force strictly serial
