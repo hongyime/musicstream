@@ -1954,16 +1954,17 @@ class TestPipelinedTier0Sweep:
         lock = Lock()
         events: list[str] = []
         stream2_started = Event()
-        encode1_done = Event()
+        encode1_started = Event()
         state = {"in_stream": 0, "max_in_stream": 0}
 
         def fake_stream(track):
+            if track.id == ids[1]:
+                assert encode1_started.wait(timeout=10), "encode 1 must start before stream 2"
             with lock:
                 state["in_stream"] += 1
                 state["max_in_stream"] = max(state["max_in_stream"], state["in_stream"])
                 events.append(f"stream{track.id}")
-                n = len([e for e in events if e.startswith("stream")])
-            if n >= 2:
+            if track.id == ids[1]:
                 stream2_started.set()
             with lock:
                 state["in_stream"] -= 1
@@ -1973,8 +1974,8 @@ class TestPipelinedTier0Sweep:
             with lock:
                 events.append(f"encode{track.id}")
             if track.id == ids[0]:
+                encode1_started.set()
                 assert stream2_started.wait(timeout=10), "encode 1 must overlap stream 2"
-                encode1_done.set()
             return f"/tmp/pipe_{track.id}.mp3"
 
         finished: list[int] = []
@@ -1995,7 +1996,6 @@ class TestPipelinedTier0Sweep:
             )
             assert (downloaded, failed) == (3, 0)
             assert state["max_in_stream"] == 1, "streams must stay serial (one session)"
-            assert events.index(f"encode{ids[0]}") < events.index(f"stream{ids[1]}")
             assert sorted(finished) == sorted(ids)
         finally:
             s.close()
