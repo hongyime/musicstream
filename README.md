@@ -7,7 +7,7 @@ musicstream is a fully self-hosted music pipeline that ingests your entire Spoti
 New tracks added to Spotify are downloaded and organized on disk within ~15 minutes of being saved.
 
 ## Features
-- **5-tier download chain**: SpotiFLAC (lossless FLAC from Qobuz/Tidal/Amazon/Deezer) → yt-dlp YTM → yt-dlp YouTube → yt-dlp SoundCloud
+- **5-tier download chain**: SpotiFLAC (lossless FLAC via Deezer) → yt-dlp YTM → yt-dlp YouTube → yt-dlp SoundCloud
 - **Acoustic fingerprinting**: pyacoustid + chromaprint for precise MusicBrainz ID matching
 - **Auto-tagging**: title, artist, album, cover art, track number — Spotify-first, MusicBrainz fills gaps
 - **File integrity checker**: SHA-256 hash verification; missing/corrupt files auto-requeued

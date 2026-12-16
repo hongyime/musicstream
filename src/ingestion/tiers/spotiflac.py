@@ -75,7 +75,7 @@ class SpotiFLACTierMixin:
     def _tier1_spotiflac(self, track: Track) -> Optional[str]:
         """
         Attempt FLAC download via SpotiFLAC.
-        Tries services in order: qobuz, tidal, amazon, deezer, youtube.
+        Tries services in order: tidal, amazon, deezer, youtube.
         Returns the path to the downloaded FLAC file, or None on failure.
         """
         if not SPOTIFLAC_AVAILABLE:
