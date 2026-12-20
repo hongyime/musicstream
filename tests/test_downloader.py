@@ -359,7 +359,7 @@ class TestDownloadTrackIsolation:
 
         methods = [row.method for row in session.query(DownloadAttempt).filter_by(
             track_id=track.id, success=False,
-        ).filter(DownloadAttempt.method != "pipeline_pass").all()]
+        ).filter(DownloadAttempt.method != "pipeline_pass").order_by(DownloadAttempt.id).all()]
         assert methods == [
             "tier2_ytdlp_ytm",
             "tier4_ytdlp_youtube",
