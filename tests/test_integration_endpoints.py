@@ -595,3 +595,27 @@ async def test_cookie_login_glance_and_csrf_guard(
         "/api/musicstream/sync", headers={"X-Requested-With": "fetch"},
     )
     assert allowed.status_code == 200
+
+
+@pytest.mark.integration
+async def test_route_diagnostics_counts_and_redacts(api_client: AsyncClient) -> None:
+    import json
+
+    import src.daemon as daemon
+
+    await api_client.get("/health")
+    token_in_query = await api_client.get(f"/api/musicstream/tracks?token={TEST_TOKEN}")
+    assert token_in_query.status_code == 401
+    await api_client.get("/api/musicstream/metrics")  # unauthenticated -> 401
+    # a response cannot count itself: call once, then read the next snapshot
+    first = await api_client.get("/api/musicstream/metrics", headers=get_headers())
+    assert first.status_code == 200
+    resp = await api_client.get("/api/musicstream/metrics", headers=get_headers())
+    assert resp.status_code == 200
+    routes = resp.json()["meta"]["routes"]
+    assert routes["/health"]["ok"] >= 1
+    assert routes["/api/musicstream/metrics"]["ok"] >= 1
+    assert routes["/api/musicstream/metrics"]["error"] >= 1
+    registered = {getattr(r, "path", None) for r in daemon.app.routes}
+    assert set(routes) <= registered, "diagnostics must only expose route templates"
+    assert TEST_TOKEN not in json.dumps(routes)

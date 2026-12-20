@@ -492,6 +492,27 @@ async def _spotify_startup_maintenance():
 
 app = FastAPI(title="Musicstream API", lifespan=lifespan)
 
+_ROUTE_STATS: dict[str, dict[str, int]] = {}
+_ROUTE_STATS_LOCK = threading.Lock()
+
+
+def _route_stats_snapshot() -> dict[str, dict[str, int]]:
+    with _ROUTE_STATS_LOCK:
+        return {path: dict(stats) for path, stats in _ROUTE_STATS.items()}
+
+
+@app.middleware("http")
+async def _count_route_calls(request: Request, call_next):
+    response = await call_next(request)
+    route = request.scope.get("route")
+    path = getattr(route, "path", None) or "unmatched"
+    bucket = "ok" if response.status_code < 400 else "error"
+    with _ROUTE_STATS_LOCK:
+        stats = _ROUTE_STATS.setdefault(path, {"ok": 0, "error": 0})
+        stats[bucket] += 1
+    return response
+
+
 # ── Auth (Bearer token) ───────────────────────────────────────────────────────
 #
 # DAEMON_API_TOKEN guards every mutating endpoint. SPEC §B13 required this and
@@ -1258,7 +1279,10 @@ def get_metrics():
             
             return ApiResponse(
                 data=data,
-                meta={"provider_limiter": get_adaptive_provider_limiter().snapshot()},
+                meta={
+                    "provider_limiter": get_adaptive_provider_limiter().snapshot(),
+                    "routes": _route_stats_snapshot(),
+                },
             )
     except Exception as e:
         return ApiResponse(error=str(e))
