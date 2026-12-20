@@ -118,6 +118,7 @@ class YtdlpTiersMixin:
         # OFFICIAL_SOURCE_FILTER_V1: collect candidates with metadata across
         # filters, score via _score_youtube_candidate, sort by score desc.
         scored_candidates: list[tuple[int, str, Optional[int]]] = []
+        raw_results_seen = 0
         seen_vids: set[str] = set()
         search_failure_reason: Optional[str] = None
         for search_filter in ("songs", "videos"):
@@ -154,6 +155,7 @@ class YtdlpTiersMixin:
                 )
             try:
                 for result in results:
+                    raw_results_seen += 1
                     vid = result.get("videoId")
                     if not vid or vid in seen_vids:
                         continue
@@ -188,6 +190,9 @@ class YtdlpTiersMixin:
                 logger.warning("Could not process ytmusicapi search results (filter=%s): %s", search_filter, exc)
 
         if not scored_candidates:
+            self._log_tier2_nocand(
+                track, searched=raw_results_seen, rejected_duration=0, best_score=None,
+            )
             self._note_fail(search_failure_reason or te.NO_CANDIDATES)
             return None
 
@@ -195,15 +200,23 @@ class YtdlpTiersMixin:
         scored_candidates.sort(key=lambda kv: kv[0], reverse=True)
         # The "videos" filter returns no duration, so those candidates can only be
         # rejected after a full download. Skip them when the expected length is known.
+        rejected_duration = 0
         if track.duration_ms is not None:
             unknown_duration = [c for c in scored_candidates if c[0] >= 0 and c[2] is None]
             if unknown_duration:
+                rejected_duration = len(unknown_duration)
                 logger.info(
                     "Tier 2: skipping %d candidate(s) with unknown duration for track %d",
                     len(unknown_duration), track.id,
                 )
                 scored_candidates = [c for c in scored_candidates if c[2] is not None]
         if scored_candidates and scored_candidates[0][0] < 0:
+            self._log_tier2_nocand(
+                track,
+                searched=len(scored_candidates) + rejected_duration,
+                rejected_duration=rejected_duration,
+                best_score=scored_candidates[0][0],
+            )
             logger.info(
                 "Tier 2: no official-grade candidate for track %d (best score=%d) — skipping tier",
                 track.id, scored_candidates[0][0],
@@ -212,6 +225,11 @@ class YtdlpTiersMixin:
             return None
         candidates = [vid for score, vid, _ in scored_candidates if score >= 0]
         if not candidates:
+            if not scored_candidates:
+                self._log_tier2_nocand(
+                    track, searched=rejected_duration,
+                    rejected_duration=rejected_duration, best_score=None,
+                )
             self._note_fail(search_failure_reason or te.CONTENT_MISS)
             return None
         logger.info(
@@ -322,6 +340,17 @@ class YtdlpTiersMixin:
     # OFFICIAL_SOURCE_FILTER_V1: scoring rules to prefer official audio over
     # lyric videos / fan uploads / 8D / sped-up / reaction content.
 
+
+    def _log_tier2_nocand(
+        self, track: Track, searched: int, rejected_duration: int,
+        best_score: Optional[int],
+    ) -> None:
+        logger.info(
+            "tier2_nocand class=%s track=%d searched=%d rejected_dur=%d rejected_score=%d",
+            te.classify_no_candidates(searched, rejected_duration, best_score),
+            track.id, searched, rejected_duration,
+            best_score if best_score is not None else -999,
+        )
 
     def _score_youtube_candidate(self, info: dict, track: Track) -> int:
         """OFFICIAL_SOURCE_FILTER_V1: score a yt-dlp/ytmusic candidate.

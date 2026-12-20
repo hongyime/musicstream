@@ -102,3 +102,30 @@ def test_uploader_fallback_when_channel_absent():
     s = _scorer()
     info = {"title": "Song Title", "uploader": "The Artist - Topic", "duration": 200}
     assert s._score_youtube_candidate(info, _track()) >= 200
+
+
+class TestNoCandidatesClassification:
+    """no_candidates must be split into action classes before tuning yield.
+
+    Live 2026-12-19: of the last 500 tier2 failures, 377 were no_candidates -
+    a label that conflated an empty search with all-candidates-rejected.
+    """
+
+    @pytest.mark.parametrize(
+        "searched,rejected_duration,best_score,expected",
+        [
+            (0, 0, None, "search_empty"),
+            (3, 3, 120, "all_rejected_duration"),
+            (2, 0, -5, "all_rejected_score"),
+            (2, 1, 130, "all_rejected_other"),
+            (1, 0, 0, "all_rejected_other"),
+        ],
+    )
+    def test_classify(self, searched, rejected_duration, best_score, expected):
+        from src.ingestion import tier_errors
+
+        assert tier_errors.classify_no_candidates(
+            searched=searched,
+            rejected_duration=rejected_duration,
+            best_score=best_score,
+        ) == expected
