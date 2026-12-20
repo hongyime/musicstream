@@ -132,6 +132,23 @@ def _ensure_librespot_available() -> bool:
 # ── ytmusicapi optional import ─────────────────────────────────────────────────
 
 
+def open_track_stream(session, spotify_uri):
+    """Open a librespot audio stream for a Spotify URI.
+
+    Single seam for the lazily imported classes so tests can inject a fake
+    stream instead of the real network path.
+    """
+    if _TrackId is None or _VorbisQuality is None or _AudioQuality is None:
+        raise RuntimeError("librespot classes unavailable after session init")
+    track_id = _TrackId.from_uri(spotify_uri)
+    return session.content_feeder().load(
+        track_id,
+        _VorbisQuality(_AudioQuality.VERY_HIGH),
+        False,
+        None,
+    )
+
+
 def reset_session() -> None:
     """Drop the singleton streaming session (timeout/auth invalidation)."""
     global _librespot_session

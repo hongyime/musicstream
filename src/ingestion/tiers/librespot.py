@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import shutil
@@ -99,17 +100,7 @@ class LibrespotTierMixin:
             with _LIBRESPOT_SEMAPHORE:
                 session = _get_librespot_session()
                 _librespot_auth_ok = True
-                if (librespot_session._TrackId is None or librespot_session._VorbisQuality is None
-                        or librespot_session._AudioQuality is None):
-                    raise RuntimeError("librespot classes unavailable after session init")
-
-                track_id = librespot_session._TrackId.from_uri(track.spotify_uri)
-                stream = session.content_feeder().load(
-                    track_id,
-                    librespot_session._VorbisQuality(librespot_session._AudioQuality.VERY_HIGH),
-                    False,
-                    None,
-                )
+                stream = librespot_session.open_track_stream(session, track.spotify_uri)
 
                 out_dir = os.path.join(TEMP_DIR, f"librespot_{track.id}_{uuid.uuid4().hex[:8]}")
                 os.makedirs(out_dir, exist_ok=True)
@@ -164,8 +155,13 @@ class LibrespotTierMixin:
                 return None, te.REGION_UNAVAIL
 
             logger.warning("librespot failed for track %d ('%s'): %s", track.id, track.title, exc)
+            # Reset/closed fds poison the shared session (EBADF forever after):
+            # drop the singleton so the next track gets a fresh one.
+            is_broken_stream = isinstance(exc, (ConnectionResetError, ConnectionAbortedError)) or (
+                isinstance(exc, OSError) and exc.errno == errno.EBADF
+            )
             # Only invalidate the session on auth failures or explicit auth signals.
-            if is_auth_failure:
+            if is_auth_failure or is_broken_stream:
                 librespot_session.reset_session()
             reason = te.AUTH_FAILURE if is_auth_failure else te.STREAM_ERROR
             self._note_fail(reason)
