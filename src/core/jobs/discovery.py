@@ -139,15 +139,38 @@ def log_orphan_file_inventory() -> dict[str, Any] | None:
     return inventory
 
 
-def _expand_lb_track_artists(lookback_hours: int = 24, max_artists: int = 50) -> None:
+def _plan_artist_expansion(
+    artist_names: list[str], existing_lower: set[str], max_artists: int,
+) -> list[str]:
+    if max_artists <= 0:
+        return []
+    picked: list[str] = []
+    seen: set[str] = set()
+    for name in artist_names:
+        key = (name or "").strip().lower()
+        if not key or key in existing_lower or key in seen:
+            continue
+        seen.add(key)
+        picked.append(name)
+        if len(picked) >= max_artists:
+            break
+    return picked
+
+
+def _expand_lb_track_artists(lookback_hours: int = 24, max_artists: int | None = None) -> None:
     """For LB-discovered tracks (spotify_uri starts with 'mb:') ingested in the
     last *lookback_hours*, search Spotify by artist name and pull that artist's
     full discography. Skips artists who already have an ARTIST source.
 
-    Capped at *max_artists* unique artists per run to bound API usage.
+    Capped at *max_artists* (default LB_ARTIST_EXPANSION_MAX_ARTISTS or 50)
+    NEW artists per run to bound API usage and backlog growth.
     """
     from src.db import get_session
     from src.models import Track, Source, SourceType
+
+    if max_artists is None:
+        max_artists = int(os.environ.get("LB_ARTIST_EXPANSION_MAX_ARTISTS", "50"))
+    max_albums = int(os.environ.get("LB_ARTIST_EXPANSION_MAX_ALBUMS", "200"))
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
     with get_session() as session:
@@ -156,7 +179,6 @@ def _expand_lb_track_artists(lookback_hours: int = 24, max_artists: int = 50) ->
             .filter(Track.spotify_uri.like("mb:%"))
             .filter(Track.created_at >= cutoff)
             .distinct()
-            .limit(max_artists)
             .all()
         )
         artist_names = [row[0] for row in recent_lb_artists if row[0]]
@@ -165,7 +187,7 @@ def _expand_lb_track_artists(lookback_hours: int = 24, max_artists: int = 50) ->
             s.name.strip().lower() if s.name else ""
             for s in session.query(Source).filter(Source.source_type == SourceType.ARTIST.value).all()
         }
-        new_artist_names = [n for n in artist_names if n.strip().lower() not in existing_artist_sources]
+        new_artist_names = _plan_artist_expansion(artist_names, existing_artist_sources, max_artists)
 
     if not new_artist_names:
         logger.info("LB artist expansion: nothing new to expand")
@@ -202,7 +224,9 @@ def _expand_lb_track_artists(lookback_hours: int = 24, max_artists: int = 50) ->
                 continue
             try:
                 with get_session() as session:
-                    added = scraper.expand_artist_discography(session, artist_id, artist_name)
+                    added = scraper.expand_artist_discography(
+                        session, artist_id, artist_name, max_albums=max_albums,
+                    )
                 total_new_tracks += added
                 expanded += 1
             except Exception as exc:

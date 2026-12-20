@@ -534,6 +534,7 @@ class SpotifyScraper:
         artist_id: str,
         artist_name: Optional[str] = None,
         album_type: str = "album,single",
+        max_albums: Optional[int] = None,
     ) -> int:
         """Pull every album for *artist_id* and upsert all tracks. Returns new-track count.
 
@@ -545,6 +546,7 @@ class SpotifyScraper:
             album_type: Default "album,single" preserves prior behaviour.
                         Pass "album,single,appears_on" for full firehose
                         (used by liked_artists_expand to also pull guest features).
+            max_albums: Optional cap on deduplicated albums processed per call.
         """
         artist_source = self._get_or_create_source(
             session,
@@ -560,7 +562,17 @@ class SpotifyScraper:
 
         new_count = 0
         artist_track_count = 0
+        seen_album_ids: set[str] = set()
+        processed_albums = 0
         for alb in albums:
+            album_id = alb.get("id")
+            if album_id is not None:
+                if album_id in seen_album_ids:
+                    continue
+                seen_album_ids.add(album_id)
+            if max_albums is not None and processed_albums >= max_albums:
+                break
+            processed_albums += 1
             try:
                 raw_tracks = self._album_to_track_items(alb)
                 added = self._upsert_tracks(session, raw_tracks, artist_source)
@@ -573,7 +585,7 @@ class SpotifyScraper:
         if new_count:
             logger.info(
                 "expand_artist_discography '%s': %d albums, %d tracks (%d new)",
-                artist_name or artist_id, len(albums), artist_track_count, new_count,
+                artist_name or artist_id, processed_albums, artist_track_count, new_count,
             )
         return new_count
 
