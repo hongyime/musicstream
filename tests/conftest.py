@@ -251,6 +251,7 @@ def reset_environment_variables():
     # Store and reset important environment variables
     variables_to_reset = [
         "MAX_CONCURRENT_WORKERS",
+        "ENABLE_TIER4",
         "DISABLE_DOWNLOADS",
         "DAEMON_API_TOKEN",
         "DAEMON_DEV_NOAUTH",
