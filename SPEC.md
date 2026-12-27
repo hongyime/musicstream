@@ -45,8 +45,8 @@ V6: admin endpoints ? token gate if token configured
 | T4  | x      | embedded artwork check helper           | V4        |
 | T5  | x      | baseline test fixes                     | §F        |
 | T6  | x      | refresh-artwork endpoint                | V4        |
-| T7  | .      | integration tests (daemon live)         |           |
-| T8  | .      | dashboard artwork card                  | §I        |
+| T7  | x      | integration tests (daemon live)         |           |
+| T8  | x      | dashboard artwork card                  | §I        |
 | T9  | x      | spotdl batch PoC (behind flag)          | V3,V5     |
 | T10 | x      | folder.jpg generator                    | V4        |
 | T11 | x      | spotdl HTTP service PoC (behind flag)   | V3        |

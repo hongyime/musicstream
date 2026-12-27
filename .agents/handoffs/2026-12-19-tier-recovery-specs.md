@@ -1,6 +1,6 @@
 # Specs: tier recovery and throughput (2026-12-19)
 
-Status: DRAFT (all four). Author: opencode/Sisyphus. Repo: musicstream.
+Status: DONE (all four, 2026-12-21) — S1/S2/S3 tickets + S4 experiment implemented/decided; see STATE.md. S3's 24h-split tuning follow-up remains open (needs prod logs on T14). Author: opencode/Sisyphus. Repo: musicstream.
 
 Live baseline this file grounds against (2026-12-19): backlog 1.16M pending;
 downloads 16,880/7d (~2,411/day); ingestion ~12,037/day; daemon/scheduler/tier0 up
