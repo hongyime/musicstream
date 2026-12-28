@@ -494,3 +494,21 @@ W4b: T40 after T39               (UI consumes the protected history API)
 | Backfill takes too long or service rate limits | Use bounded pages, existing pacing/timeouts, persistent cursor, clear partial status, and idempotent resume |
 | Hashing competes with active downloads or stresses storage | Single-file streaming, caller-provided track/time limits, interruptible checkpoints, and a measured pilot before full-library use |
 | Content hashes and relative paths expose library details if shared | Keep output local and user-controlled; never upload manifests automatically; exclude absolute paths and unrelated metadata |
+
+# §BL Backlog — wanted, not scheduled (2026-12-27)
+
+Bryan wants these built, later. Do not start one without his go-ahead. Re-check the code before building: "missing" below comes from a quick search, not an audit. Detail for most items: `docs/research/10-musicstream-competitive-upgrade-proposal.md`.
+
+| ID | Item | Today | Done when | Status |
+|---|---|---|---|---|
+| BL1 | Scrape cursor/resume | Cursors held in memory (`src/ingestion/scraper.py`) | An interrupted sync resumes from the last page; no missing or duplicate tracks | deferred |
+| BL2 | Manual-job idempotency keys | Jobs persist; no same-key dedupe found (`src/daemon.py`) | Same key submitted twice creates one job with one final state | deferred |
+| BL3 | Scheduler per-job outcomes | Scattered in `DaemonRun.notes` | Every scheduled job shows last status and duration | deferred |
+| BL4 | Recommendation provenance | `mb:{mbid}` dedupe only | Each recommended row records its source; known tracks are not enqueued | deferred |
+| BL5 | Unified status surface (N1) | Pieces exist, no aggregate | One authenticated read-only view: last run, backlog age, per-tier counters, limiter/breaker state, backup age, container memory; a missing source shows "unknown", never zero | deferred |
+| BL6 | Labeled match-quality fixtures (N2) | None | Table-driven tests reproduce every accept/reject label; generated stubs only, no copyrighted audio. Required before any tier2 threshold tuning | deferred |
+| BL7 | Resumable integrity scans (N3) | Archive manifest resumes; integrity runs keep no cursor | A killed scan resumes and skips completed files; it pauses under download load | deferred |
+| BL8 | Provenance-first library | None | Each organised file has a manifest row: source tier, match score, checksum, tagging inputs. Needs BL5 to pay off; spike on 100 files first | deferred |
+| BL9 | Per-feature uptime counters | Unknown | Each feature reports its own uptime | deferred |
+
+Also in the proposal and still open: stronger local match verification (research), stable production cohorts, USB HDD I/O measurements, media restore evidence.
