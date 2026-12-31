@@ -67,7 +67,7 @@ docker-compose.override.yaml
 
 mutants/
 
-# AI / editor dot directories (managed via sourcerepo)
+# AI / editor dot directories (managed via theprawnsource)
 .*
 !.github/
 !.agents/
@@ -101,4 +101,5 @@ mutants/
 skills/
 skills-lock.json
 docs/
-# End AI / editor dot directories (managed via sourcerepo)
+# End AI / editor dot directories (managed via theprawnsource)
+lefthook-local.yml
