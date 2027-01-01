@@ -1,0 +1,4 @@
+# Verified non-secrets (2027-01-01 Wave 3 triage). Fingerprints only.
+a93c8d41911d20797d78bef2bf8da14b75878a6b:.github/workflows/docker-publish.yml:curl-auth-header:130
+cd1e1ade7d65e548972ad5f2ce585b82f5b53391:.github/workflows/docker-publish.yml:curl-auth-header:184
+dfc9e68114cffe5cc481bb0294f180ded5fa84a4:.github/workflows/docker-publish.yml:curl-auth-header:180
